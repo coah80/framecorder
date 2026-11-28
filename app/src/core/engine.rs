@@ -3,10 +3,13 @@
 //! goes away (asleep, off, other Wi-Fi), which is most of the time.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+
+static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde::Serialize;
 use tokio::runtime::Handle;
@@ -72,11 +75,25 @@ pub struct Progress {
 pub trait Sink: Send + Sync {
     fn completed(&self, host: &Host, clip: &RemoteClip) -> Result<Option<String>, String>;
     fn staging(&self, host: &Host, clip: &RemoteClip) -> PathBuf;
+    /// Moves a complete download to its final place and says where that is.
     fn finish(&self, staged: &Path, host: &Host, clip: &RemoteClip) -> Result<String, String>;
+    fn pauses_on_folder_errors(&self) -> bool {
+        false
+    }
     fn check_ready(&self) -> Result<(), String> {
         Ok(())
     }
+    fn check_writable(&self) -> Result<(), String> {
+        self.check_ready()
+    }
+    fn prepare_staging(&self, staged: &Path) -> Result<(), String> {
+        if let Some(dir) = staged.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    }
     fn free_space(&self) -> Option<u64> { None }
+    /// How many copies of a file exist at once while it's put in place.
     fn copies(&self) -> u64 {
         1
     }
@@ -143,6 +160,7 @@ pub struct Engine {
     downloads_paused: AtomicBool,
     pause_reason: Mutex<Option<String>>,
     downloads_resume: Arc<Notify>,
+    /// Per Frame, when it was last swept for.
     swept: Mutex<HashMap<String, Instant>>,
 }
 
@@ -765,23 +783,33 @@ impl Engine {
     }
 
     async fn download_all(&self, client: &Client, host: &Host, mut rx: mpsc::UnboundedReceiver<RemoteClip>) -> ApiError {
+        // the smallest file that didn't fit, while the rest still get their turn
         let mut full: Option<ApiError> = None;
         while let Some(clip) = rx.recv().await {
+            let mut prev_part: Option<PathBuf> = None;
             loop {
                 self.wait_downloads_resumed().await;
                 if self.index.lock().unwrap().contains(&host.fingerprint, &clip.id) {
                     break;
                 }
+                let staged = self.sink.staging(host, &clip);
+                if let Some(old) = prev_part.replace(staged.clone()) {
+                    if old != staged {
+                        let _ = std::fs::remove_file(&old);
+                    }
+                }
                 match self.download_one(client, host, &clip, rx.len()).await {
                     Ok(()) => break,
+                    // gone from the Frame in the meantime, nothing to get
                     Err(ApiError::Refused(404, _)) => {
                         log::info!("{} is gone, skipping", clip.name);
                         break;
                     }
-                    Err(ApiError::FolderUnavailable(msg)) => {
+                    Err(ApiError::FolderUnavailable(msg)) if self.sink.pauses_on_folder_errors() => {
                         log::warn!("downloads paused: {msg}");
                         self.pause_downloads(Some(msg));
                     }
+                    Err(ApiError::FolderUnavailable(msg)) => return ApiError::Other(msg),
                     Err(e @ ApiError::Full { .. }) => {
                         log::info!("no room for {} ({e})", clip.name);
                         let smaller =
@@ -803,85 +831,138 @@ impl Engine {
         ApiError::Other("download queue closed".into())
     }
 
-    async fn download_one(&self, client: &Client, host: &Host, clip: &RemoteClip, queued: usize) -> Result<(), ApiError> {
-        self.sink.check_ready().map_err(ApiError::FolderUnavailable)?;
-        let entry = |location| Entry {
-            host: host.fingerprint.clone(),
-            id: clip.id.clone(),
-            name: clip.name.clone(),
-            kind: clip.kind.clone(),
-            size: clip.size,
-            created: clip.created,
-            duration_s: clip.duration_s,
-            location,
-            synced_at: now_unix(),
-        };
-        let recovered = match self.sink.completed(host, clip).map_err(ApiError::Other)? {
-            Some(location) => {
-                let mut index = self.index.lock().unwrap();
-                if index.location_taken(&location, &host.fingerprint, &clip.id) {
-                    None
-                } else {
-                    let entry = entry(location);
-                    index.insert(entry.clone()).map_err(|e| ApiError::Other(format!("couldn't save the index: {e}")))?;
-                    Some(entry)
-                }
-            }
-            None => None,
-        };
-        let entry = match recovered {
-            Some(entry) => entry,
-            None => {
-                let part = self.sink.staging(host, clip);
-                let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0).min(clip.size);
-                space::room_for(clip.size, have, self.sink.copies(), space::free(&part))?;
-                let mut progress = Progress {
-                    fingerprint: host.fingerprint.clone(),
-                    id: clip.id.clone(),
-                    name: clip.name.clone(),
-                    done: 0,
-                    total: clip.size,
-                    queued,
-                };
-                let transfer = self.begin_transfer(progress.clone());
-                if let Err(err) = client
-                    .download(clip, &part, |done, total| {
-                        progress.done = done;
-                        progress.total = total;
-                        self.transfer_progress(&progress, transfer.generation);
-                    })
-                    .await
-                {
-                    if matches!(err, ApiError::Other(_)) {
-                        if let Err(reason) = self.sink.check_ready() {
-                            return Err(ApiError::FolderUnavailable(reason));
-                        }
-                    }
-                    return Err(err);
-                }
-
-                let location = match self.sink.finish(&part, host, clip) {
-                    Ok(location) => location,
-                    Err(msg) => {
-                        if let Err(reason) = self.sink.check_ready() {
-                            return Err(ApiError::FolderUnavailable(reason));
-                        }
-                        return Err(ApiError::Other(msg));
-                    }
-                };
-                let entry = entry(location);
-                self.index.lock().unwrap().insert(entry.clone()).map_err(|e| ApiError::Other(format!("couldn't save the index: {e}")))?;
-                entry
-            }
-        };
-        log::info!("synced {} -> {}", entry.name, entry.location);
-        self.listener.synced(&entry);
-        match client.delete(&clip.id).await {
-            Ok(true) => log::info!("{} deleted from the frame", clip.name),
-            Ok(false) => {}
-            Err(e) => log::debug!("delete after sync failed: {e}"),
+    fn folder_error(&self, reason: String) -> ApiError {
+        if self.sink.pauses_on_folder_errors() {
+            ApiError::FolderUnavailable(reason)
+        } else {
+            ApiError::Other(reason)
         }
-        Ok(())
+    }
+
+    async fn download_one(&self, client: &Client, host: &Host, clip: &RemoteClip, queued: usize) -> Result<(), ApiError> {
+        let mut root_swaps = 0;
+        loop {
+            if let Err(reason) = self.sink.check_ready() {
+                return Err(self.folder_error(reason));
+            }
+            let entry = |location| Entry {
+                host: host.fingerprint.clone(),
+                id: clip.id.clone(),
+                name: clip.name.clone(),
+                kind: clip.kind.clone(),
+                size: clip.size,
+                created: clip.created,
+                duration_s: clip.duration_s,
+                location,
+                synced_at: now_unix(),
+            };
+            let completed = match self.sink.completed(host, clip) {
+                Ok(found) => found,
+                Err(msg) => {
+                    if self.sink.pauses_on_folder_errors() {
+                        if let Err(reason) = self.sink.check_writable() {
+                            return Err(ApiError::FolderUnavailable(reason));
+                        }
+                    }
+                    return Err(ApiError::Other(msg));
+                }
+            };
+            let recovered = match completed {
+                Some(location) => {
+                    let mut index = self.index.lock().unwrap();
+                    // Claim and persist together so two Frames can't recover the same file.
+                    if index.location_taken(&location, &host.fingerprint, &clip.id) {
+                        None
+                    } else {
+                        let entry = entry(location);
+                        index.insert(entry.clone()).map_err(|e| ApiError::Other(format!("couldn't save the index: {e}")))?;
+                        Some(entry)
+                    }
+                }
+                None => None,
+            };
+            let entry = match recovered {
+                Some(entry) => entry,
+                None => {
+                    let part = self.sink.staging(host, clip);
+                    if let Err(reason) = self.sink.prepare_staging(&part) {
+                        if root_swaps < 4 && self.sink.staging(host, clip) != part {
+                            root_swaps += 1;
+                            continue;
+                        }
+                        return Err(self.folder_error(reason));
+                    }
+                    let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0).min(clip.size);
+                    if let Err(err) = space::room_for(clip.size, have, self.sink.copies(), space::free(&part)) {
+                        if root_swaps < 4 && self.sink.staging(host, clip) != part {
+                            root_swaps += 1;
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                    let mut progress = Progress {
+                        fingerprint: host.fingerprint.clone(),
+                        id: clip.id.clone(),
+                        name: clip.name.clone(),
+                        done: 0,
+                        total: clip.size,
+                        queued,
+                    };
+                    let transfer = self.begin_transfer(progress.clone());
+                    if let Err(err) = client
+                        .download(clip, &part, |done, total| {
+                            progress.done = done;
+                            progress.total = total;
+                            self.transfer_progress(&progress, transfer.generation);
+                        })
+                        .await
+                    {
+                        if matches!(err, ApiError::Other(_) | ApiError::Full { .. })
+                            && root_swaps < 4
+                            && self.sink.staging(host, clip) != part
+                        {
+                            let _ = std::fs::remove_file(&part);
+                            root_swaps += 1;
+                            continue;
+                        }
+                        if matches!(err, ApiError::Other(_)) && self.sink.pauses_on_folder_errors() {
+                            if let Err(reason) = self.sink.check_writable() {
+                                return Err(ApiError::FolderUnavailable(reason));
+                            }
+                        }
+                        return Err(err);
+                    }
+
+                    let location = match self.sink.finish(&part, host, clip) {
+                        Ok(location) => location,
+                        Err(msg) => {
+                            if root_swaps < 4 && self.sink.staging(host, clip) != part {
+                                let _ = std::fs::remove_file(&part);
+                                root_swaps += 1;
+                                continue;
+                            }
+                            if self.sink.pauses_on_folder_errors() {
+                                if let Err(reason) = self.sink.check_writable() {
+                                    return Err(ApiError::FolderUnavailable(reason));
+                                }
+                            }
+                            return Err(ApiError::Other(msg));
+                        }
+                    };
+                    let entry = entry(location);
+                    self.index.lock().unwrap().insert(entry.clone()).map_err(|e| ApiError::Other(format!("couldn't save the index: {e}")))?;
+                    entry
+                }
+            };
+            log::info!("synced {} -> {}", entry.name, entry.location);
+            self.listener.synced(&entry);
+            match client.delete(&clip.id).await {
+                Ok(true) => log::info!("{} deleted from the frame", clip.name),
+                Ok(false) => {}
+                Err(e) => log::debug!("delete after sync failed: {e}"),
+            }
+            return Ok(());
+        }
     }
 }
 
@@ -905,31 +986,100 @@ async fn reach(addrs: &[String], fingerprint: &str, token: Option<&str>, app: &s
     futures_util::future::select_ok(tries).await.map(|(v, _)| v)
 }
 
+fn plain_io_error(e: &std::io::Error) -> String {
+    if space::is_full(e) {
+        return "drive is full".into();
+    }
+    match e.kind() {
+        ErrorKind::PermissionDenied => "permission denied".into(),
+        ErrorKind::NotFound => "folder not found".into(),
+        ErrorKind::ReadOnlyFilesystem => "drive is read-only".into(),
+        _ => {
+            let text = e.to_string();
+            let clean = match text.find(" (os error") {
+                Some(i) => &text[..i],
+                None => &text,
+            };
+            clean.trim().to_lowercase()
+        }
+    }
+}
+
+fn write_probe(dir: &Path) -> Result<(), String> {
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".framecorder-write-test-{}-{seq}", std::process::id()));
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe);
+    match file {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(plain_io_error(&e)),
+    }
+}
+
+pub fn prepare_folder(dir: &Path, create: bool) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Err("folder not found".into());
+    }
+    if create {
+        if dir.exists() && !dir.is_dir() {
+            return Err("isn't a folder".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| plain_io_error(&e))?;
+    } else {
+        if !dir.exists() {
+            return Err("folder not found".into());
+        }
+        if !dir.is_dir() {
+            return Err("isn't a folder".into());
+        }
+    }
+    let clips = dir.join("clips");
+    if clips.exists() && !clips.is_dir() {
+        return Err("a file named clips is in the way".into());
+    }
+    write_probe(dir)?;
+    if clips.is_dir() {
+        write_probe(&clips)?;
+    }
+    Ok(())
+}
+
+struct DirTarget {
+    root: PathBuf,
+    require_existing: bool,
+}
+
+/// Downloads into a folder, clips in `clips/` like on the Frame.
 pub struct DirSink {
-    root: RwLock<PathBuf>,
-    require_existing: AtomicBool,
+    target: RwLock<DirTarget>,
+    pause_on_error: bool,
 }
 
 impl DirSink {
     pub fn new(root: PathBuf) -> Self {
-        Self::with_require_existing(root, false)
+        Self { target: RwLock::new(DirTarget { root, require_existing: false }), pause_on_error: false }
     }
 
-    pub fn with_require_existing(root: PathBuf, require_existing: bool) -> Self {
-        Self { root: RwLock::new(root), require_existing: AtomicBool::new(require_existing) }
+    pub fn managed(root: PathBuf, require_existing: bool) -> Self {
+        Self { target: RwLock::new(DirTarget { root, require_existing }), pause_on_error: true }
+    }
+
+    pub fn snapshot(&self) -> (PathBuf, bool) {
+        let target = self.target.read().unwrap();
+        (target.root.clone(), target.require_existing)
     }
 
     pub fn root(&self) -> PathBuf {
-        self.root.read().unwrap().clone()
-    }
-
-    pub fn require_existing(&self) -> bool {
-        self.require_existing.load(Ordering::SeqCst)
+        self.target.read().unwrap().root.clone()
     }
 
     pub fn set_root(&self, root: PathBuf, require_existing: bool) {
-        *self.root.write().unwrap() = root;
-        self.require_existing.store(require_existing, Ordering::SeqCst);
+        let mut target = self.target.write().unwrap();
+        target.root = root;
+        target.require_existing = require_existing;
     }
 
     fn dir(&self, clip: &RemoteClip) -> PathBuf {
@@ -967,9 +1117,13 @@ fn split_name(name: &str) -> (&str, String) {
 }
 
 impl Sink for DirSink {
+    fn pauses_on_folder_errors(&self) -> bool {
+        self.pause_on_error
+    }
+
     fn check_ready(&self) -> Result<(), String> {
-        let root = self.root();
-        if self.require_existing() {
+        let (root, require_existing) = self.snapshot();
+        if require_existing {
             if !root.exists() {
                 return Err("folder not found".into());
             }
@@ -986,9 +1140,58 @@ impl Sink for DirSink {
         Ok(())
     }
 
+    fn check_writable(&self) -> Result<(), String> {
+        let (root, require_existing) = self.snapshot();
+        prepare_folder(&root, !require_existing)
+    }
+
+    fn prepare_staging(&self, staged: &Path) -> Result<(), String> {
+        let (root, require_existing) = self.snapshot();
+        let Some(parent) = staged.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Err("invalid staging path".into());
+        };
+        if require_existing {
+            if !root.exists() {
+                return Err("folder not found".into());
+            }
+            if !root.is_dir() {
+                return Err("isn't a folder".into());
+            }
+            if parent == root {
+                return Ok(());
+            }
+            if parent == root.join("clips") {
+                if parent.is_dir() {
+                    return Ok(());
+                }
+                if parent.exists() {
+                    return Err("a file named clips is in the way".into());
+                }
+                return match std::fs::create_dir(parent) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
+                    Err(e) => Err(plain_io_error(&e)),
+                };
+            }
+            if parent.is_dir() {
+                Ok(())
+            } else {
+                Err("folder not found".into())
+            }
+        } else {
+            if root.exists() && !root.is_dir() {
+                return Err("isn't a folder".into());
+            }
+            if parent != root && parent.exists() && !parent.is_dir() {
+                return Err("a file named clips is in the way".into());
+            }
+            std::fs::create_dir_all(parent).map_err(|e| plain_io_error(&e))
+        }
+    }
+
     fn free_space(&self) -> Option<u64> {
-        let root = self.root();
-        if self.require_existing() && !root.is_dir() {
+        let (root, require_existing) = self.snapshot();
+        if require_existing && !root.is_dir() {
             return None;
         }
         space::free(&root)
@@ -1013,8 +1216,7 @@ impl Sink for DirSink {
         let dir = staged
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.dir(clip));
+            .ok_or_else(|| "invalid staging path".to_string())?;
         let name = safe_name(&clip.name);
         let (stem, ext) = split_name(&name);
         let mut target = dir.join(&name);
@@ -1283,13 +1485,13 @@ mod tests {
     fn dir_sink_finishes_in_flight_download_in_original_folder_after_root_changes() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
-        let sink = DirSink::with_require_existing(first.path().to_path_buf(), true);
+        let sink = DirSink::managed(first.path().to_path_buf(), true);
         let host = host(&"ab".repeat(32));
         let first_clip = RemoteClip { id: "c-1".into(), kind: "clip".into(), name: "first.mp4".into(), size: 5, duration_s: None, created: 1 };
         let second_clip = RemoteClip { id: "c-2".into(), kind: "clip".into(), name: "second.mp4".into(), size: 6, duration_s: None, created: 2 };
 
         let part = sink.staging(&host, &first_clip);
-        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        sink.prepare_staging(&part).unwrap();
         std::fs::write(&part, b"hello").unwrap();
 
         sink.set_root(second.path().to_path_buf(), true);
@@ -1300,7 +1502,7 @@ mod tests {
 
         let next_part = sink.staging(&host, &second_clip);
         assert!(next_part.starts_with(second.path().join("clips")));
-        std::fs::create_dir_all(next_part.parent().unwrap()).unwrap();
+        sink.prepare_staging(&next_part).unwrap();
         std::fs::write(&next_part, b"world!").unwrap();
         let next_finished = sink.finish(&next_part, &host, &second_clip).unwrap();
         assert_eq!(PathBuf::from(&next_finished), second.path().join("clips/second.mp4"));
@@ -1308,19 +1510,36 @@ mod tests {
     }
 
     #[test]
-    fn dir_sink_rejects_missing_custom_folder_and_hides_free_space() {
+    fn dir_sink_rejects_missing_custom_folder_and_never_recreates_it() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("unplugged/vr");
-        let sink = DirSink::with_require_existing(missing.clone(), true);
+        let sink = DirSink::managed(missing.clone(), true);
+        let host = host(&"ab".repeat(32));
+        let clip = RemoteClip { id: "c-1".into(), kind: "clip".into(), name: "a.mp4".into(), size: 5, duration_s: None, created: 1 };
+        assert!(sink.pauses_on_folder_errors());
         assert!(sink.check_ready().is_err());
         assert_eq!(sink.free_space(), None);
+        let part = sink.staging(&host, &clip);
+        assert!(sink.prepare_staging(&part).is_err());
         assert!(!missing.exists());
 
         std::fs::create_dir_all(&missing).unwrap();
         assert!(sink.check_ready().is_ok());
+        assert!(sink.check_writable().is_ok());
         assert!(sink.free_space().is_some());
+        sink.prepare_staging(&part).unwrap();
+        assert!(missing.join("clips").is_dir());
 
+        std::fs::remove_dir_all(&missing).unwrap();
+        assert!(sink.prepare_staging(&part).is_err());
+        assert!(!missing.exists());
+
+        std::fs::create_dir_all(&missing).unwrap();
         std::fs::write(missing.join("clips"), b"not a dir").unwrap();
         assert!(sink.check_ready().is_err());
+        assert!(sink.prepare_staging(&part).is_err());
+
+        let headless = DirSink::new(dir.path().to_path_buf());
+        assert!(!headless.pauses_on_folder_errors());
     }
 }

@@ -464,14 +464,9 @@ impl Client {
         let size = clip.size;
         let io = move |e: std::io::Error| {
             if super::space::is_full(&e) {
+                // what's here stays, to pick up from once there's room
                 let free = super::space::free(part).unwrap_or(0);
                 return ApiError::Full { need: size, free };
-            }
-            if e.kind() == std::io::ErrorKind::ReadOnlyFilesystem {
-                return ApiError::FolderUnavailable("drive is read-only".into());
-            }
-            if e.kind() == std::io::ErrorKind::PermissionDenied {
-                return ApiError::FolderUnavailable("permission denied".into());
             }
             ApiError::Other(format!("couldn't write {}: {e}", part.display()))
         };
@@ -505,9 +500,6 @@ impl Client {
             }
         } else {
             have = 0;
-        }
-        if let Some(dir) = part.parent() {
-            tokio::fs::create_dir_all(dir).await.map_err(io)?;
         }
         let mut file =
             tokio::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(part).await.map_err(io)?;

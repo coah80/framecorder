@@ -195,6 +195,17 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
     } else {
         outline("change-folder", "change").on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx)))
     };
+    let reset = if app.picking_folder {
+        outline("reset-folder", "reset").opacity(0.45).cursor_default()
+    } else {
+        outline("reset-folder", "reset").on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
+    };
+    let use_default = if app.picking_folder {
+        outline("use-default-folder", "use the default folder").opacity(0.45).cursor_default()
+    } else {
+        outline("use-default-folder", "use the default folder")
+            .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
+    };
     let head = row(false)
         .child(
             div()
@@ -209,15 +220,7 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(c(if missing { theme::RED } else { theme::SUBTEXT0 })),
-                )
-                .when(custom && !missing, |d| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(c(theme::OVERLAY2))
-                            .child("new clips go here. older clips stay where they were."),
-                    )
-                }),
+                ),
         )
         .child(
             div()
@@ -225,11 +228,7 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .when(custom && !missing, |d| {
-                    d.child(
-                        outline("reset-folder", "reset").on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx))),
-                    )
-                })
+                .when(custom && !missing, |d| d.child(reset))
                 .child(change)
                 .when(!missing, |d| {
                     d.child(outline("open", "open").on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
@@ -293,12 +292,7 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                                 outline("retry-folder", "try again")
                                     .on_click(cx.listener(|app, _, _, cx| app.retry_folder(cx))),
                             )
-                            .when(custom, |d| {
-                                d.child(
-                                    outline("use-default-folder", "use the default folder")
-                                        .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx))),
-                                )
-                            }),
+                            .when(custom, |d| d.child(use_default)),
                     ),
             )
         })

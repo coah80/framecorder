@@ -235,7 +235,12 @@ fn main() {
                             while let Ok(msg) = trx.recv().await {
                                 cx.update(|cx| match msg {
                                     TrayMsg::Open => open_main(cx),
-                                    TrayMsg::SyncNow => cx.global::<Main>().app.read(cx).core.engine.retry_now(),
+                                    TrayMsg::SyncNow => cx.global::<Main>().app.clone().update(cx, |app, cx| {
+                                        if app.core.folder_error.is_some() {
+                                            app.retry_folder(cx);
+                                        }
+                                        app.core.engine.retry_now();
+                                    }),
                                     TrayMsg::Record => {
                                         cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_record(cx))
                                     }

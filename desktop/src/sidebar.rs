@@ -206,6 +206,7 @@ fn progress_fill(pct: f32) -> impl IntoElement {
     .inset_0()
 }
 
+/// ~/Videos/framecorder rather than the whole path
 pub fn short_path(p: &std::path::Path) -> String {
     match dirs::home_dir().and_then(|h| p.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),

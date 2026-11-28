@@ -1,36 +1,36 @@
 //! the sync engine from app/src/core, and the bridge that carries what it
 //! says over to the ui thread.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use framecorder_app_lib::core::api::{About, Recording, Remote};
+pub use framecorder_app_lib::core::engine::prepare_folder;
 use framecorder_app_lib::core::engine::{DirSink, Engine, Listener, Progress, Status};
-use framecorder_app_lib::core::space;
 use framecorder_app_lib::core::store::Entry;
 use framecorder_app_lib::headless::default_state_dir;
 
 use crate::prefs;
 
-static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
-
+/// what the engine says, in the order it says it
 pub enum Msg {
     Status,
     Progress(Progress),
     Synced(Entry),
     Busy(bool),
     Removed,
+    /// what a frame's tab is up to, by fingerprint. None once we've lost touch
     Remote(String, Option<Remote>),
     Recording(String, Recording),
+    /// a frame's battery and storage, by fingerprint. None once we've lost touch
     About(String, Option<About>),
-    DownloadsPaused(Option<String>),
+    DownloadsPaused,
 }
 
 struct Bridge(async_channel::Sender<Msg>);
 
 impl Listener for Bridge {
+    // the engine stores a status before it calls this, so the ui just re-reads them all
     fn status(&self, _status: &Status) {
         let _ = self.0.try_send(Msg::Status);
     }
@@ -63,8 +63,8 @@ impl Listener for Bridge {
         let _ = self.0.try_send(Msg::About(host.to_string(), about.cloned()));
     }
 
-    fn downloads_paused(&self, reason: Option<&str>) {
-        let _ = self.0.try_send(Msg::DownloadsPaused(reason.map(str::to_string)));
+    fn downloads_paused(&self, _reason: Option<&str>) {
+        let _ = self.0.try_send(Msg::DownloadsPaused);
     }
 }
 
@@ -80,6 +80,7 @@ pub struct Core {
     pub state_dir: PathBuf,
 }
 
+/// where clips land: ~/Videos/framecorder (~/Movies/framecorder on a mac)
 pub fn default_download_dir() -> Result<PathBuf, String> {
     let videos = dirs::video_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" })))
@@ -97,71 +98,13 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub fn plain_io_error(e: &std::io::Error) -> String {
-    if space::is_full(e) {
-        return "drive is full".into();
-    }
-    match e.kind() {
-        ErrorKind::PermissionDenied => "permission denied".into(),
-        ErrorKind::NotFound => "folder not found".into(),
-        ErrorKind::ReadOnlyFilesystem => "drive is read-only".into(),
-        _ => {
-            let text = e.to_string();
-            let clean = match text.find(" (os error") {
-                Some(i) => &text[..i],
-                None => &text,
-            };
-            clean.trim().to_lowercase()
-        }
-    }
-}
-
-fn write_probe(dir: &Path) -> Result<(), String> {
-    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let probe = dir.join(format!(".framecorder-write-test-{}-{seq}", std::process::id()));
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe);
-    match file {
-        Ok(f) => {
-            drop(f);
-            let _ = std::fs::remove_file(&probe);
-            Ok(())
-        }
-        Err(e) => Err(plain_io_error(&e)),
-    }
-}
-
-pub fn prepare_folder(dir: &Path, create: bool) -> Result<(), String> {
-    if dir.as_os_str().is_empty() {
-        return Err("folder not found".into());
-    }
-    if create {
-        if dir.exists() && !dir.is_dir() {
-            return Err("isn't a folder".into());
-        }
-        std::fs::create_dir_all(dir).map_err(|e| plain_io_error(&e))?;
-    } else {
-        if !dir.exists() {
-            return Err("folder not found".into());
-        }
-        if !dir.is_dir() {
-            return Err("isn't a folder".into());
-        }
-    }
-    let clips = dir.join("clips");
-    if clips.exists() && !clips.is_dir() {
-        return Err("a file named clips is in the way".into());
-    }
-    write_probe(dir)?;
-    if clips.is_dir() {
-        write_probe(&clips)?;
-    }
-    Ok(())
-}
-
+/// the same state folder as the tauri app and headless mode, so pairings carry over
 pub fn state_dir() -> PathBuf {
     default_state_dir()
 }
 
+/// starts syncing every paired frame. a demo gets an empty state and folder of
+/// its own, so nothing real is touched
 pub fn start(rt: tokio::runtime::Handle, demo: bool) -> Result<(Core, async_channel::Receiver<Msg>), String> {
     let (state_dir, default_dir, custom_folder, download_dir, require_existing, folder_error) = if demo {
         let tmp = std::env::temp_dir().join("framecorder-demo");
@@ -187,7 +130,7 @@ pub fn start(rt: tokio::runtime::Handle, demo: bool) -> Result<(Core, async_chan
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let sink = Arc::new(DirSink::with_require_existing(download_dir.clone(), require_existing));
+    let sink = Arc::new(DirSink::managed(download_dir.clone(), require_existing));
     let engine = Engine::new(
         rt.clone(),
         &state_dir,

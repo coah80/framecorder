@@ -11,8 +11,12 @@ const FILE: &str = "prefs.json";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// closing the window leaves it syncing from the tray. off: closing quits,
+    /// and there's no tray icon
     pub background: bool,
+    /// clips as a grid, or a list
     pub grid: bool,
+    /// a system notification per clip that lands
     pub notify: bool,
     pub stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

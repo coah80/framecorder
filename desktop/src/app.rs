@@ -162,6 +162,7 @@ pub struct FrameApp {
     pub menu: Option<&'static str>,
     pub picking_folder: bool,
     pub folder_pick_error: Option<String>,
+    folder_gen: u64,
     toast_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
@@ -200,47 +201,46 @@ impl FrameApp {
                 }
                 cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;
             }));
+            // clips deleted or moved out of the folder leave the library on
+            // their own. a look every couple of seconds is a stat per clip
             let engine = core.engine.clone();
             let sink = core.sink.clone();
             tasks.push(cx.spawn(async move |this, cx| {
-                let mut last_root = sink.root();
-                let mut was_present = last_root.is_dir();
+                enum FolderWatch {
+                    Unchanged,
+                    Ready,
+                    Unavailable(String),
+                }
                 loop {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
                     let engine = engine.clone();
                     let sink = sink.clone();
-                    let prev_root = last_root.clone();
-                    let prev_present = was_present;
-                    let (clips, next_root, next_present, folder_change) = cx
+                    let (clips, checked_root, folder_change) = cx
                         .background_executor()
                         .spawn(async move {
                             let clips = sync::library(&engine);
-                            let mut cur_root = prev_root;
-                            let mut cur_present = prev_present;
-                            let change = if sink.require_existing() {
-                                let root = sink.root();
-                                let present = root.is_dir();
-                                if root != cur_root {
-                                    cur_root = root;
-                                    cur_present = present;
-                                    None
-                                } else if cur_present && !present {
-                                    cur_present = false;
-                                    Some(Err("folder not found".to_string()))
-                                } else if !cur_present && present {
-                                    cur_present = true;
-                                    Some(sync::prepare_folder(&root, false))
+                            let (root, require_existing) = sink.snapshot();
+                            let paused = engine.downloads_paused();
+                            let change = if paused {
+                                if !require_existing || root.is_dir() {
+                                    match sync::prepare_folder(&root, !require_existing) {
+                                        Ok(()) => FolderWatch::Ready,
+                                        Err(reason) => FolderWatch::Unavailable(reason),
+                                    }
+                                } else if root.exists() {
+                                    FolderWatch::Unavailable("isn't a folder".into())
                                 } else {
-                                    None
+                                    FolderWatch::Unavailable("folder not found".into())
                                 }
+                            } else if require_existing && !root.is_dir() {
+                                let reason = if root.exists() { "isn't a folder" } else { "folder not found" };
+                                FolderWatch::Unavailable(reason.into())
                             } else {
-                                None
+                                FolderWatch::Unchanged
                             };
-                            (clips, cur_root, cur_present, change)
+                            (clips, root, change)
                         })
                         .await;
-                    last_root = next_root;
-                    was_present = next_present;
                     let alive = this.update(cx, |app, cx| {
                         let mut changed = false;
                         if clips.len() != app.clips.len() || clips.iter().zip(&app.clips).any(|(a, b)| a.key != b.key) {
@@ -248,10 +248,10 @@ impl FrameApp {
                             app.request_thumbs(cx);
                             changed = true;
                         }
-                        if let Some(change) = folder_change {
-                            match change {
-                                Ok(()) => {
-                                    if app.core.folder_error.is_some() {
+                        if app.core.download_dir == checked_root {
+                            match folder_change {
+                                FolderWatch::Ready => {
+                                    if app.core.folder_error.is_some() || app.core.engine.downloads_paused() {
                                         app.core.folder_error = None;
                                         app.folder_pick_error = None;
                                         app.core.engine.resume_downloads();
@@ -261,12 +261,17 @@ impl FrameApp {
                                         changed = true;
                                     }
                                 }
-                                Err(reason) => {
-                                    app.core.folder_error = Some(reason.clone());
-                                    app.core.engine.pause_downloads(Some(reason));
-                                    app.sync_tray();
-                                    changed = true;
+                                FolderWatch::Unavailable(reason) => {
+                                    let needs_update = app.core.folder_error.as_deref() != Some(reason.as_str())
+                                        || !app.core.engine.downloads_paused();
+                                    if needs_update {
+                                        app.core.folder_error = Some(reason.clone());
+                                        app.core.engine.pause_downloads(Some(reason));
+                                        app.sync_tray();
+                                        changed = true;
+                                    }
                                 }
+                                FolderWatch::Unchanged => {}
                             }
                         }
                         if changed {
@@ -332,6 +337,7 @@ impl FrameApp {
             menu: None,
             picking_folder: false,
             folder_pick_error: None,
+            folder_gen: 0,
             toast_task: None,
             _tasks: tasks,
         };
@@ -399,8 +405,8 @@ impl FrameApp {
                 }
             }
             Msg::Removed => self.refresh(),
-            Msg::DownloadsPaused(reason) => {
-                self.core.folder_error = reason;
+            Msg::DownloadsPaused => {
+                self.core.folder_error = self.core.engine.pause_reason();
                 self.sync_tray();
             }
         }
@@ -556,7 +562,10 @@ impl FrameApp {
     }
 
     pub fn open_folder(&mut self, cx: &mut Context<Self>) {
-        if !self.demo && !self.core.download_dir.is_dir() {
+        if self.demo {
+            return;
+        }
+        if !self.core.download_dir.is_dir() {
             if self.core.custom_folder.is_none() {
                 if std::fs::create_dir_all(&self.core.download_dir).is_err() {
                     self.toast("the save folder isn't available", cx);
@@ -571,7 +580,7 @@ impl FrameApp {
     }
 
     pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        if self.picking_folder {
+        if self.demo || self.picking_folder {
             return;
         }
         self.picking_folder = true;
@@ -629,6 +638,7 @@ impl FrameApp {
     }
 
     fn apply_folder(&mut self, picked: PathBuf, cx: &mut Context<Self>) {
+        self.folder_gen = self.folder_gen.wrapping_add(1);
         self.folder_pick_error = None;
         let is_default = sync::same_folder(&picked, &self.core.default_dir);
         let next_dir = if is_default { self.core.default_dir.clone() } else { picked };
@@ -639,34 +649,43 @@ impl FrameApp {
         self.core.custom_folder = next_custom;
         self.core.folder_error = None;
         self.core.sink.set_root(next_dir.clone(), !is_default);
-        self.save_prefs(cx);
+        let saved = self.save_prefs(cx);
         self.core.engine.resume_downloads();
         self.core.engine.retry_now();
         self.sync_tray();
-        if changed || was_paused {
+        if saved && (changed || was_paused) {
             self.toast(format!("new clips will save to {}", sidebar::short_path(&next_dir)), cx);
         }
         cx.notify();
     }
 
     pub fn reset_folder(&mut self, cx: &mut Context<Self>) {
+        if self.picking_folder {
+            return;
+        }
         self.folder_pick_error = None;
         let target = self.core.default_dir.clone();
         if self.demo {
             self.apply_folder(target, cx);
             return;
         }
+        let gen = self.folder_gen;
         let check = target.clone();
         cx.spawn(async move |this, cx| {
             let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, true) }).await;
-            let _ = this.update(cx, |app, cx| match valid {
-                Ok(()) => app.apply_folder(target, cx),
-                Err(reason) => {
-                    app.folder_pick_error = Some(format!(
-                        "can't save to {}: {reason}, pick another folder",
-                        sidebar::short_path(&target)
-                    ));
-                    cx.notify();
+            let _ = this.update(cx, |app, cx| {
+                if app.folder_gen != gen {
+                    return;
+                }
+                match valid {
+                    Ok(()) => app.apply_folder(target, cx),
+                    Err(reason) => {
+                        app.folder_pick_error = Some(format!(
+                            "can't save to {}: {reason}, pick another folder",
+                            sidebar::short_path(&target)
+                        ));
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -683,24 +702,33 @@ impl FrameApp {
             cx.notify();
             return;
         }
+        let gen = self.folder_gen;
+        let check = dir.clone();
         cx.spawn(async move |this, cx| {
-            let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&dir, create) }).await;
-            let _ = this.update(cx, |app, cx| match valid {
-                Ok(()) => {
-                    app.core.folder_error = None;
-                    app.folder_pick_error = None;
-                    app.core.engine.resume_downloads();
-                    app.core.engine.retry_now();
-                    app.refresh();
-                    app.request_thumbs(cx);
-                    app.sync_tray();
-                    app.toast("save folder is back, resuming downloads", cx);
-                    cx.notify();
+            let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, create) }).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.folder_gen != gen || app.core.download_dir != dir {
+                    return;
                 }
-                Err(reason) => {
-                    app.core.folder_error = Some(reason);
-                    app.toast("still can't reach that folder", cx);
-                    cx.notify();
+                match valid {
+                    Ok(()) => {
+                        app.core.folder_error = None;
+                        app.folder_pick_error = None;
+                        app.core.engine.resume_downloads();
+                        app.core.engine.retry_now();
+                        app.refresh();
+                        app.request_thumbs(cx);
+                        app.sync_tray();
+                        app.toast("save folder is back, resuming downloads", cx);
+                        cx.notify();
+                    }
+                    Err(reason) => {
+                        app.core.folder_error = Some(reason.clone());
+                        app.core.engine.pause_downloads(Some(reason));
+                        app.sync_tray();
+                        app.toast("still can't reach that folder", cx);
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -822,9 +850,9 @@ impl FrameApp {
         cx.notify();
     }
 
-    fn save_prefs(&mut self, cx: &mut Context<Self>) {
+    fn save_prefs(&mut self, cx: &mut Context<Self>) -> bool {
         if self.demo {
-            return;
+            return true;
         }
         let p = prefs::Prefs {
             background: self.background,
@@ -835,7 +863,9 @@ impl FrameApp {
         };
         if let Err(e) = prefs::save(&self.core.state_dir, &p) {
             self.toast(format!("couldn't save that: {e}"), cx);
+            return false;
         }
+        true
     }
 
     // the library's search box
