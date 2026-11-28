@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -72,10 +72,11 @@ pub struct Progress {
 pub trait Sink: Send + Sync {
     fn completed(&self, host: &Host, clip: &RemoteClip) -> Result<Option<String>, String>;
     fn staging(&self, host: &Host, clip: &RemoteClip) -> PathBuf;
-    /// Moves a complete download to its final place and says where that is.
     fn finish(&self, staged: &Path, host: &Host, clip: &RemoteClip) -> Result<String, String>;
+    fn check_ready(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn free_space(&self) -> Option<u64> { None }
-    /// How many copies of a file exist at once while it's put in place.
     fn copies(&self) -> u64 {
         1
     }
@@ -95,6 +96,7 @@ pub trait Listener: Send + Sync {
     fn recording(&self, _host: &str, _recording: &Recording) {}
     /// The headset's battery and storage; `None` once we've lost touch.
     fn about(&self, _host: &str, _about: Option<&About>) {}
+    fn downloads_paused(&self, _reason: Option<&str>) {}
 }
 
 /// The platform's own way to find a Frame by fingerprint, tried before
@@ -138,7 +140,9 @@ pub struct Engine {
     /// Off where the platform finder covers mDNS (Android).
     mdns: AtomicBool,
     enabled: AtomicBool,
-    /// Per Frame, when it was last swept for.
+    downloads_paused: AtomicBool,
+    pause_reason: Mutex<Option<String>>,
+    downloads_resume: Arc<Notify>,
     swept: Mutex<HashMap<String, Instant>>,
 }
 
@@ -186,8 +190,53 @@ impl Engine {
             finder: Mutex::new(None),
             mdns: AtomicBool::new(true),
             enabled: AtomicBool::new(true),
+            downloads_paused: AtomicBool::new(false),
+            pause_reason: Mutex::new(None),
+            downloads_resume: Arc::new(Notify::new()),
             swept: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn downloads_paused(&self) -> bool {
+        self.downloads_paused.load(Ordering::SeqCst)
+    }
+
+    pub fn pause_reason(&self) -> Option<String> {
+        self.pause_reason.lock().unwrap().clone()
+    }
+
+    pub fn pause_downloads(&self, reason: Option<String>) {
+        let mut stored = self.pause_reason.lock().unwrap();
+        let was_paused = self.downloads_paused.swap(true, Ordering::SeqCst);
+        let changed = !was_paused || *stored != reason;
+        *stored = reason.clone();
+        drop(stored);
+        if changed {
+            self.listener.downloads_paused(reason.as_deref());
+        }
+    }
+
+    pub fn resume_downloads(&self) {
+        let mut stored = self.pause_reason.lock().unwrap();
+        let was_paused = self.downloads_paused.swap(false, Ordering::SeqCst);
+        let had_reason = stored.take().is_some();
+        drop(stored);
+        if was_paused || had_reason {
+            self.listener.downloads_paused(None);
+        }
+        self.downloads_resume.notify_waiters();
+    }
+
+    async fn wait_downloads_resumed(&self) {
+        loop {
+            let notified = self.downloads_resume.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.downloads_paused() {
+                return;
+            }
+            notified.await;
+        }
     }
 
     /// Lets the platform find Frames its own way; `mdns` says whether our
@@ -716,25 +765,34 @@ impl Engine {
     }
 
     async fn download_all(&self, client: &Client, host: &Host, mut rx: mpsc::UnboundedReceiver<RemoteClip>) -> ApiError {
-        // the smallest file that didn't fit, while the rest still get their turn
         let mut full: Option<ApiError> = None;
         while let Some(clip) = rx.recv().await {
-            if self.index.lock().unwrap().contains(&host.fingerprint, &clip.id) {
-                continue;
-            }
-            match self.download_one(client, host, &clip, rx.len()).await {
-                Ok(()) => {}
-                // gone from the Frame in the meantime, nothing to get
-                Err(ApiError::Refused(404, _)) => log::info!("{} is gone, skipping", clip.name),
-                Err(e @ ApiError::Full { .. }) => {
-                    log::info!("no room for {} ({e})", clip.name);
-                    let smaller =
-                        |old: &ApiError| matches!((old, &e), (ApiError::Full { need: a, .. }, ApiError::Full { need: b, .. }) if b < a);
-                    if full.as_ref().is_none_or(smaller) {
-                        full = Some(e);
-                    }
+            loop {
+                self.wait_downloads_resumed().await;
+                if self.index.lock().unwrap().contains(&host.fingerprint, &clip.id) {
+                    break;
                 }
-                Err(e) => return e,
+                match self.download_one(client, host, &clip, rx.len()).await {
+                    Ok(()) => break,
+                    Err(ApiError::Refused(404, _)) => {
+                        log::info!("{} is gone, skipping", clip.name);
+                        break;
+                    }
+                    Err(ApiError::FolderUnavailable(msg)) => {
+                        log::warn!("downloads paused: {msg}");
+                        self.pause_downloads(Some(msg));
+                    }
+                    Err(e @ ApiError::Full { .. }) => {
+                        log::info!("no room for {} ({e})", clip.name);
+                        let smaller =
+                            |old: &ApiError| matches!((old, &e), (ApiError::Full { need: a, .. }, ApiError::Full { need: b, .. }) if b < a);
+                        if full.as_ref().is_none_or(smaller) {
+                            full = Some(e);
+                        }
+                        break;
+                    }
+                    Err(e) => return e,
+                }
             }
             if rx.is_empty() {
                 if let Some(e) = full.take() {
@@ -746,6 +804,7 @@ impl Engine {
     }
 
     async fn download_one(&self, client: &Client, host: &Host, clip: &RemoteClip, queued: usize) -> Result<(), ApiError> {
+        self.sink.check_ready().map_err(ApiError::FolderUnavailable)?;
         let entry = |location| Entry {
             host: host.fingerprint.clone(),
             id: clip.id.clone(),
@@ -760,7 +819,6 @@ impl Engine {
         let recovered = match self.sink.completed(host, clip).map_err(ApiError::Other)? {
             Some(location) => {
                 let mut index = self.index.lock().unwrap();
-                // Claim and persist together so two Frames can't recover the same file.
                 if index.location_taken(&location, &host.fingerprint, &clip.id) {
                     None
                 } else {
@@ -786,15 +844,32 @@ impl Engine {
                     queued,
                 };
                 let transfer = self.begin_transfer(progress.clone());
-                client
+                if let Err(err) = client
                     .download(clip, &part, |done, total| {
                         progress.done = done;
                         progress.total = total;
                         self.transfer_progress(&progress, transfer.generation);
                     })
-                    .await?;
+                    .await
+                {
+                    if matches!(err, ApiError::Other(_)) {
+                        if let Err(reason) = self.sink.check_ready() {
+                            return Err(ApiError::FolderUnavailable(reason));
+                        }
+                    }
+                    return Err(err);
+                }
 
-                let entry = entry(self.sink.finish(&part, host, clip).map_err(ApiError::Other)?);
+                let location = match self.sink.finish(&part, host, clip) {
+                    Ok(location) => location,
+                    Err(msg) => {
+                        if let Err(reason) = self.sink.check_ready() {
+                            return Err(ApiError::FolderUnavailable(reason));
+                        }
+                        return Err(ApiError::Other(msg));
+                    }
+                };
+                let entry = entry(location);
                 self.index.lock().unwrap().insert(entry.clone()).map_err(|e| ApiError::Other(format!("couldn't save the index: {e}")))?;
                 entry
             }
@@ -830,17 +905,39 @@ async fn reach(addrs: &[String], fingerprint: &str, token: Option<&str>, app: &s
     futures_util::future::select_ok(tries).await.map(|(v, _)| v)
 }
 
-/// Downloads into a folder, clips in `clips/` like on the Frame.
 pub struct DirSink {
-    pub root: PathBuf,
+    root: RwLock<PathBuf>,
+    require_existing: AtomicBool,
 }
 
 impl DirSink {
+    pub fn new(root: PathBuf) -> Self {
+        Self::with_require_existing(root, false)
+    }
+
+    pub fn with_require_existing(root: PathBuf, require_existing: bool) -> Self {
+        Self { root: RwLock::new(root), require_existing: AtomicBool::new(require_existing) }
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.root.read().unwrap().clone()
+    }
+
+    pub fn require_existing(&self) -> bool {
+        self.require_existing.load(Ordering::SeqCst)
+    }
+
+    pub fn set_root(&self, root: PathBuf, require_existing: bool) {
+        *self.root.write().unwrap() = root;
+        self.require_existing.store(require_existing, Ordering::SeqCst);
+    }
+
     fn dir(&self, clip: &RemoteClip) -> PathBuf {
+        let root = self.root();
         if clip.kind == "clip" {
-            self.root.join("clips")
+            root.join("clips")
         } else {
-            self.root.clone()
+            root
         }
     }
 }
@@ -870,7 +967,33 @@ fn split_name(name: &str) -> (&str, String) {
 }
 
 impl Sink for DirSink {
-    fn free_space(&self) -> Option<u64> { space::free(&self.root) }
+    fn check_ready(&self) -> Result<(), String> {
+        let root = self.root();
+        if self.require_existing() {
+            if !root.exists() {
+                return Err("folder not found".into());
+            }
+            if !root.is_dir() {
+                return Err("isn't a folder".into());
+            }
+        } else if root.exists() && !root.is_dir() {
+            return Err("isn't a folder".into());
+        }
+        let clips = root.join("clips");
+        if clips.exists() && !clips.is_dir() {
+            return Err("a file named clips is in the way".into());
+        }
+        Ok(())
+    }
+
+    fn free_space(&self) -> Option<u64> {
+        let root = self.root();
+        if self.require_existing() && !root.is_dir() {
+            return None;
+        }
+        space::free(&root)
+    }
+
     fn completed(&self, _host: &Host, clip: &RemoteClip) -> Result<Option<String>, String> {
         let path = self.dir(clip).join(safe_name(&clip.name));
         match std::fs::metadata(&path) {
@@ -887,7 +1010,11 @@ impl Sink for DirSink {
     }
 
     fn finish(&self, staged: &Path, _host: &Host, clip: &RemoteClip) -> Result<String, String> {
-        let dir = self.dir(clip);
+        let dir = staged
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.dir(clip));
         let name = safe_name(&clip.name);
         let (stem, ext) = split_name(&name);
         let mut target = dir.join(&name);
@@ -946,7 +1073,7 @@ mod tests {
     }
 
     fn engine(dir: &Path, listener: Arc<TestListener>) -> Arc<Engine> {
-        Engine::new(Handle::current(), dir, Arc::new(DirSink { root: dir.join("videos") }), listener, "test", "desktop/test".into())
+        Engine::new(Handle::current(), dir, Arc::new(DirSink::new(dir.join("videos"))), listener, "test", "desktop/test".into())
     }
 
     #[tokio::test]
@@ -1019,7 +1146,7 @@ mod tests {
         let host = host(&"ab".repeat(32));
         let clip =
             RemoteClip { id: "c-test".into(), kind: "clip".into(), name: "test.mp4".into(), size: 5, duration_s: Some(2.0), created: 42 };
-        let sink = DirSink { root: dir.path().join("videos") };
+        let sink = DirSink::new(dir.path().join("videos"));
         let path = dir.path().join("videos/clips/test.mp4");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"video").unwrap();
@@ -1100,7 +1227,7 @@ mod tests {
     #[test]
     fn concurrent_downloads_keep_every_completed_video() {
         let dir = tempfile::tempdir().unwrap();
-        let sink = DirSink { root: dir.path().to_path_buf() };
+        let sink = DirSink::new(dir.path().to_path_buf());
         let host = host(&"ab".repeat(32));
         let clip =
             RemoteClip { id: "r-test".into(), kind: "recording".into(), name: "test.mp4".into(), size: 1, duration_s: None, created: 0 };
@@ -1130,7 +1257,7 @@ mod tests {
     #[test]
     fn dir_sink_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
-        let sink = DirSink { root: dir.path().to_path_buf() };
+        let sink = DirSink::new(dir.path().to_path_buf());
         let host = Host {
             fingerprint: "ab".repeat(32),
             name: "f".into(),
@@ -1150,5 +1277,50 @@ mod tests {
         }
         assert!(places[0].ends_with("a.mp4"));
         assert!(places[1].ends_with("a (2).mp4"));
+    }
+
+    #[test]
+    fn dir_sink_finishes_in_flight_download_in_original_folder_after_root_changes() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let sink = DirSink::with_require_existing(first.path().to_path_buf(), true);
+        let host = host(&"ab".repeat(32));
+        let first_clip = RemoteClip { id: "c-1".into(), kind: "clip".into(), name: "first.mp4".into(), size: 5, duration_s: None, created: 1 };
+        let second_clip = RemoteClip { id: "c-2".into(), kind: "clip".into(), name: "second.mp4".into(), size: 6, duration_s: None, created: 2 };
+
+        let part = sink.staging(&host, &first_clip);
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, b"hello").unwrap();
+
+        sink.set_root(second.path().to_path_buf(), true);
+
+        let finished = sink.finish(&part, &host, &first_clip).unwrap();
+        assert_eq!(PathBuf::from(&finished), first.path().join("clips/first.mp4"));
+        assert_eq!(std::fs::read(&finished).unwrap(), b"hello");
+
+        let next_part = sink.staging(&host, &second_clip);
+        assert!(next_part.starts_with(second.path().join("clips")));
+        std::fs::create_dir_all(next_part.parent().unwrap()).unwrap();
+        std::fs::write(&next_part, b"world!").unwrap();
+        let next_finished = sink.finish(&next_part, &host, &second_clip).unwrap();
+        assert_eq!(PathBuf::from(&next_finished), second.path().join("clips/second.mp4"));
+        assert_eq!(std::fs::read(&next_finished).unwrap(), b"world!");
+    }
+
+    #[test]
+    fn dir_sink_rejects_missing_custom_folder_and_hides_free_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("unplugged/vr");
+        let sink = DirSink::with_require_existing(missing.clone(), true);
+        assert!(sink.check_ready().is_err());
+        assert_eq!(sink.free_space(), None);
+        assert!(!missing.exists());
+
+        std::fs::create_dir_all(&missing).unwrap();
+        assert!(sink.check_ready().is_ok());
+        assert!(sink.free_space().is_some());
+
+        std::fs::write(missing.join("clips"), b"not a dir").unwrap();
+        assert!(sink.check_ready().is_err());
     }
 }

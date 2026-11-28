@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::app::{narrow, Filter, FrameApp, Thumb};
+use crate::sidebar::short_path;
 use crate::sync::Clip;
 use crate::theme::{self, a, c};
 use crate::widgets::{card, data, icon, kind_chip, label, outline, primary, spinner, title};
@@ -62,6 +63,9 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
                 .flex()
                 .flex_col()
                 .gap(px(26.))
+                .when_some(app.core.folder_error.clone(), |d, reason| {
+                    d.child(folder_problem(app, &reason, cx))
+                })
                 .children(problems)
                 .children(days(app, &shown, selecting, narrow, today, cx)),
         )
@@ -226,6 +230,87 @@ fn layout_button(name: &'static str, on: bool, grid: bool, cx: &mut Context<Fram
 }
 
 /// a frame that can't sync gets a whole panel saying why, and what to do
+fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> AnyElement {
+    let custom = app.core.custom_folder.is_some();
+    let tint = theme::RED;
+    let body = if custom {
+        "downloads are paused until it's back. plug the drive in, pick another folder, or use the default folder."
+    } else {
+        "downloads are paused until it's writable again, or pick another folder."
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(18.))
+        .p(px(20.))
+        .rounded(px(16.))
+        .bg(a(tint, 0.05))
+        .border_1()
+        .border_color(a(tint, 0.22))
+        .child(
+            div()
+                .size(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(12.))
+                .bg(a(tint, 0.12))
+                .child(icon("folder", 20., c(tint))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(240.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .font_family(theme::HEADING)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(17.))
+                                .text_color(c(tint))
+                                .child("save folder isn't available"),
+                        )
+                        .child(div().text_color(c(theme::SUBTEXT1)).child(body)),
+                )
+                .child(
+                    data(format!("{} · {reason}", short_path(&app.core.download_dir)))
+                        .text_size(px(12.))
+                        .text_color(c(theme::OVERLAY2)),
+                )
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            primary("fix-folder-pick", "choose folder")
+                                .flex_none()
+                                .h(px(40.))
+                                .on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx))),
+                        )
+                        .when(custom, |d| {
+                            d.child(
+                                outline("fix-folder-default", "use the default folder")
+                                    .h(px(40.))
+                                    .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx))),
+                            )
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
 fn problem(s: &Status, narrow: bool, cx: &mut Context<FrameApp>) -> AnyElement {
     let red = matches!(s.state, State::Unreachable | State::Full);
     let tint = if red { theme::RED } else { theme::PEACH };

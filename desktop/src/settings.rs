@@ -177,11 +177,7 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                         .child(text("anonymous stats", "once a day: this app's version, system, how it's set up and how many files it synced. nothing about you or your videos"))
                         .child(switch("stats", app.stats).on_click(cx.listener(|app, _, _, cx| app.set_stats(!app.stats, cx)))),
                 )
-                .child(
-                    row(false)
-                        .child(text("clips are saved to", data(short_path(&app.core.download_dir))))
-                        .child(outline("open", "open").on_click(cx.listener(|app, _, _, cx| app.open_folder(cx)))),
-                )
+                .child(folder_row(app, cx))
                 .child(
                     row(false)
                         .child(name("quit framecorder"))
@@ -189,4 +185,150 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                 )
                 .child(row(false).child(name(format!("framecorder {}", env!("CARGO_PKG_VERSION"))))),
         ))
+}
+
+fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
+    let custom = app.core.custom_folder.is_some();
+    let missing = app.core.folder_error.is_some();
+    let change = if app.picking_folder {
+        outline("change-folder", "change").opacity(0.45).cursor_default()
+    } else {
+        outline("change-folder", "change").on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx)))
+    };
+    let head = row(false)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().font_weight(FontWeight::MEDIUM).child("clips are saved to"))
+                .child(
+                    data(short_path(&app.core.download_dir))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(c(if missing { theme::RED } else { theme::SUBTEXT0 })),
+                )
+                .when(custom && !missing, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(theme::OVERLAY2))
+                            .child("new clips go here. older clips stay where they were."),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(custom && !missing, |d| {
+                    d.child(
+                        outline("reset-folder", "reset").on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx))),
+                    )
+                })
+                .child(change)
+                .when(!missing, |d| {
+                    d.child(outline("open", "open").on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
+                }),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .child(head)
+        .when_some(app.core.folder_error.clone(), |d, reason| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(14.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .bg(a(theme::RED, 0.05))
+                    .border_t_1()
+                    .border_color(a(theme::RED, 0.22))
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(10.))
+                            .bg(a(theme::RED, 0.12))
+                            .child(icon("folder", 18., c(theme::RED))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(theme::RED))
+                                    .child("save folder isn't available"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(c(theme::SUBTEXT1))
+                                    .child(format!("{reason}. downloads are paused until it's back.")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                outline("retry-folder", "try again")
+                                    .on_click(cx.listener(|app, _, _, cx| app.retry_folder(cx))),
+                            )
+                            .when(custom, |d| {
+                                d.child(
+                                    outline("use-default-folder", "use the default folder")
+                                        .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx))),
+                                )
+                            }),
+                    ),
+            )
+        })
+        .when_some(app.folder_pick_error.clone(), |d, err| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .bg(a(theme::RED, 0.05))
+                    .border_t_1()
+                    .border_color(a(theme::RED, 0.22))
+                    .child(icon("info", 15., c(theme::RED)))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(theme::RED)).child(err))
+                    .child(
+                        div()
+                            .id("dismiss-folder-error")
+                            .size(px(22.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(a(theme::RED, 0.14)))
+                            .on_click(cx.listener(|app, _, _, cx| app.dismiss_folder_pick_error(cx)))
+                            .child(icon("x", 12., c(theme::RED))),
+                    ),
+            )
+        })
 }

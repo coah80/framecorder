@@ -92,7 +92,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         let engine = Engine::new(
             tokio::runtime::Handle::current(),
             &default_state_dir(),
-            Arc::new(DirSink { root: dir }),
+            Arc::new(DirSink::new(dir)),
             Arc::new(LogListener {
                 last: Mutex::new((String::new(), 0)),
             }),
@@ -157,7 +157,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     let engine = Engine::new(
         tokio::runtime::Handle::current(),
         &state,
-        Arc::new(DirSink { root: dir.clone() }),
+        Arc::new(DirSink::new(dir.clone())),
         Arc::new(LogListener { last: Mutex::new((String::new(), 0)) }),
         &crate::core::device_name(),
         format!("desktop/{}", env!("CARGO_PKG_VERSION")),

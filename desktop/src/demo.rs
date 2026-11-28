@@ -27,6 +27,10 @@ pub const SCREENS: &[&str] = &[
     "unreachable",
     "pair",
     "settings",
+    "settings-folder",
+    "settings-folder-missing",
+    "settings-folder-error",
+    "folder-missing",
     "frame",
     "frame-recording",
     "frame-paused",
@@ -269,7 +273,38 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
             app.pairing.selected = Some("a".into());
             app.pairing.code = "481".into();
         }
-        "settings" => app.page = Page::Settings,
+        "settings" => {
+            app.page = Page::Settings;
+            if let Ok(default) = crate::sync::default_download_dir() {
+                app.core.download_dir = default;
+            }
+        }
+        "settings-folder" => {
+            app.page = Page::Settings;
+            let custom = PathBuf::from("/mnt/games/framecorder");
+            app.core.download_dir = custom.clone();
+            app.core.custom_folder = Some(custom);
+        }
+        "settings-folder-missing" => {
+            app.page = Page::Settings;
+            let custom = PathBuf::from("/mnt/usb/framecorder");
+            app.core.download_dir = custom.clone();
+            app.core.custom_folder = Some(custom);
+            app.core.folder_error = Some("folder not found".into());
+        }
+        "settings-folder-error" => {
+            app.page = Page::Settings;
+            if let Ok(default) = crate::sync::default_download_dir() {
+                app.core.download_dir = default;
+            }
+            app.folder_pick_error = Some("can't save to /mnt/readonly/clips: permission denied, pick another folder".into());
+        }
+        "folder-missing" => {
+            let custom = PathBuf::from("/mnt/usb/framecorder");
+            app.core.download_dir = custom.clone();
+            app.core.custom_folder = Some(custom);
+            app.core.folder_error = Some("folder not found".into());
+        }
         "frame-recording" => {
             let rec = Remote { recording: true, running: true, elapsed_ms: 222_000, clip_ready: false, ..remote() };
             app.live.insert("demo".into(), live(Some(rec)));

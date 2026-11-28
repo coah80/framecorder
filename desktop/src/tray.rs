@@ -72,9 +72,10 @@ pub fn create(icon: &image::RgbaImage, tx: async_channel::Sender<TrayMsg>) -> Re
 impl Tray {
     /// what hovering the icon says, and whether the remote's in the menu.
     /// `remote` is the frame that takes commands right now, if one does
-    pub fn refresh(&self, statuses: &[Status], remote: Option<(&Status, &Remote)>) {
+    pub fn refresh(&self, statuses: &[Status], remote: Option<(&Status, &Remote)>, folder_unavailable: bool) {
         let text = match (remote, statuses.first()) {
             (Some((s, r)), _) if r.recording => format!("framecorder: {} is recording", s.name),
+            _ if folder_unavailable => "framecorder: save folder isn't available".to_string(),
             (_, None) => "framecorder: not paired yet".to_string(),
             (_, Some(s)) => match s.state {
                 State::Connected => format!("framecorder: connected to {}", s.name),

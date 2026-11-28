@@ -218,6 +218,7 @@ pub enum ApiError {
         need: u64,
         free: u64,
     },
+    FolderUnavailable(String),
     Other(String),
 }
 
@@ -231,6 +232,7 @@ impl std::fmt::Display for ApiError {
             ApiError::Full { need, free } => {
                 write!(f, "needs {} free, there's {}", super::space::human(*need), super::space::human(*free))
             }
+            ApiError::FolderUnavailable(e) => write!(f, "{e}"),
             ApiError::Other(e) => write!(f, "{e}"),
         }
     }
@@ -462,9 +464,14 @@ impl Client {
         let size = clip.size;
         let io = move |e: std::io::Error| {
             if super::space::is_full(&e) {
-                // what's here stays, to pick up from once there's room
                 let free = super::space::free(part).unwrap_or(0);
                 return ApiError::Full { need: size, free };
+            }
+            if e.kind() == std::io::ErrorKind::ReadOnlyFilesystem {
+                return ApiError::FolderUnavailable("drive is read-only".into());
+            }
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return ApiError::FolderUnavailable("permission denied".into());
             }
             ApiError::Other(format!("couldn't write {}: {e}", part.display()))
         };

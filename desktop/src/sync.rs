@@ -1,32 +1,36 @@
 //! the sync engine from app/src/core, and the bridge that carries what it
 //! says over to the ui thread.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use framecorder_app_lib::core::api::{About, Recording, Remote};
 use framecorder_app_lib::core::engine::{DirSink, Engine, Listener, Progress, Status};
+use framecorder_app_lib::core::space;
 use framecorder_app_lib::core::store::Entry;
 use framecorder_app_lib::headless::default_state_dir;
 
-/// what the engine says, in the order it says it
+use crate::prefs;
+
+static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub enum Msg {
     Status,
     Progress(Progress),
     Synced(Entry),
     Busy(bool),
     Removed,
-    /// what a frame's tab is up to, by fingerprint. None once we've lost touch
     Remote(String, Option<Remote>),
     Recording(String, Recording),
-    /// a frame's battery and storage, by fingerprint. None once we've lost touch
     About(String, Option<About>),
+    DownloadsPaused(Option<String>),
 }
 
 struct Bridge(async_channel::Sender<Msg>);
 
 impl Listener for Bridge {
-    // the engine stores a status before it calls this, so the ui just re-reads them all
     fn status(&self, _status: &Status) {
         let _ = self.0.try_send(Msg::Status);
     }
@@ -58,54 +62,147 @@ impl Listener for Bridge {
     fn about(&self, host: &str, about: Option<&About>) {
         let _ = self.0.try_send(Msg::About(host.to_string(), about.cloned()));
     }
+
+    fn downloads_paused(&self, reason: Option<&str>) {
+        let _ = self.0.try_send(Msg::DownloadsPaused(reason.map(str::to_string)));
+    }
 }
 
 #[derive(Clone)]
 pub struct Core {
     pub engine: Arc<Engine>,
+    pub sink: Arc<DirSink>,
     pub rt: tokio::runtime::Handle,
     pub download_dir: PathBuf,
+    pub default_dir: PathBuf,
+    pub custom_folder: Option<PathBuf>,
+    pub folder_error: Option<String>,
     pub state_dir: PathBuf,
 }
 
-/// where clips land: ~/Videos/framecorder (~/Movies/framecorder on a mac)
-fn download_dir() -> Result<PathBuf, String> {
+pub fn default_download_dir() -> Result<PathBuf, String> {
     let videos = dirs::video_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" })))
         .ok_or("can't find a videos folder")?;
     Ok(videos.join("framecorder"))
 }
 
-/// the same state folder as the tauri app and headless mode, so pairings carry over
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+pub fn plain_io_error(e: &std::io::Error) -> String {
+    if space::is_full(e) {
+        return "drive is full".into();
+    }
+    match e.kind() {
+        ErrorKind::PermissionDenied => "permission denied".into(),
+        ErrorKind::NotFound => "folder not found".into(),
+        ErrorKind::ReadOnlyFilesystem => "drive is read-only".into(),
+        _ => {
+            let text = e.to_string();
+            let clean = match text.find(" (os error") {
+                Some(i) => &text[..i],
+                None => &text,
+            };
+            clean.trim().to_lowercase()
+        }
+    }
+}
+
+fn write_probe(dir: &Path) -> Result<(), String> {
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".framecorder-write-test-{}-{seq}", std::process::id()));
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe);
+    match file {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(plain_io_error(&e)),
+    }
+}
+
+pub fn prepare_folder(dir: &Path, create: bool) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Err("folder not found".into());
+    }
+    if create {
+        if dir.exists() && !dir.is_dir() {
+            return Err("isn't a folder".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| plain_io_error(&e))?;
+    } else {
+        if !dir.exists() {
+            return Err("folder not found".into());
+        }
+        if !dir.is_dir() {
+            return Err("isn't a folder".into());
+        }
+    }
+    let clips = dir.join("clips");
+    if clips.exists() && !clips.is_dir() {
+        return Err("a file named clips is in the way".into());
+    }
+    write_probe(dir)?;
+    if clips.is_dir() {
+        write_probe(&clips)?;
+    }
+    Ok(())
+}
+
 pub fn state_dir() -> PathBuf {
     default_state_dir()
 }
 
-/// starts syncing every paired frame. a demo gets an empty state and folder of
-/// its own, so nothing real is touched
 pub fn start(rt: tokio::runtime::Handle, demo: bool) -> Result<(Core, async_channel::Receiver<Msg>), String> {
-    let (state_dir, download_dir) = if demo {
+    let (state_dir, default_dir, custom_folder, download_dir, require_existing, folder_error) = if demo {
         let tmp = std::env::temp_dir().join("framecorder-demo");
-        (tmp.clone(), tmp.join("clips"))
+        let dl = tmp.join("clips");
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("can't use {}: {e}", tmp.display()))?;
+        std::fs::create_dir_all(&dl).map_err(|e| format!("can't use {}: {e}", dl.display()))?;
+        (tmp, dl.clone(), None, dl, false, None)
     } else {
-        (state_dir(), download_dir()?)
+        let state = state_dir();
+        std::fs::create_dir_all(&state).map_err(|e| format!("can't use {}: {e}", state.display()))?;
+        let default = default_download_dir()?;
+        let saved = prefs::load(&state).folder.filter(|p| !p.as_os_str().is_empty() && !same_folder(p, &default));
+        match saved {
+            Some(custom) => {
+                let err = prepare_folder(&custom, false).err();
+                (state, default, Some(custom.clone()), custom, true, err)
+            }
+            None => {
+                let err = prepare_folder(&default, true).err();
+                (state, default.clone(), None, default, false, err)
+            }
+        }
     };
-    std::fs::create_dir_all(&state_dir).map_err(|e| format!("can't use {}: {e}", state_dir.display()))?;
-    std::fs::create_dir_all(&download_dir).map_err(|e| format!("can't use {}: {e}", download_dir.display()))?;
 
     let (tx, rx) = async_channel::unbounded();
+    let sink = Arc::new(DirSink::with_require_existing(download_dir.clone(), require_existing));
     let engine = Engine::new(
         rt.clone(),
         &state_dir,
-        Arc::new(DirSink { root: download_dir.clone() }),
+        sink.clone(),
         Arc::new(Bridge(tx)),
         &framecorder_app_lib::core::device_name(),
         format!("desktop/{}", env!("CARGO_PKG_VERSION")),
     );
+    if let Some(reason) = &folder_error {
+        engine.pause_downloads(Some(reason.clone()));
+    }
     if !demo {
         engine.start_all();
     }
-    Ok((Core { engine, rt, download_dir, state_dir }, rx))
+    Ok((Core { engine, sink, rt, download_dir, default_dir, custom_folder, folder_error, state_dir }, rx))
 }
 
 /// a clip, the way the ui shows it
@@ -212,5 +309,44 @@ mod tests {
         assert!(!show_marker(&dir).exists());
         drop(replacement);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_validation_handles_missing_blocked_and_readonly_dirs() {
+        let base = std::env::temp_dir().join(format!("framecorder-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let missing = base.join("unplugged");
+        assert_eq!(prepare_folder(&missing, false).unwrap_err(), "folder not found");
+        assert!(!missing.exists());
+
+        let created = base.join("picked");
+        prepare_folder(&created, true).unwrap();
+        assert!(created.is_dir());
+        assert_eq!(std::fs::read_dir(&created).unwrap().count(), 0);
+        assert!(same_folder(&created, &created.join(".")));
+
+        let file = base.join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(prepare_folder(&file, false).unwrap_err(), "isn't a folder");
+        assert_eq!(prepare_folder(&file, true).unwrap_err(), "isn't a folder");
+
+        let blocked = base.join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(blocked.join("clips"), b"x").unwrap();
+        assert_eq!(prepare_folder(&blocked, true).unwrap_err(), "a file named clips is in the way");
+
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = base.join("readonly");
+            std::fs::create_dir_all(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert_eq!(prepare_folder(&ro, true).unwrap_err(), "permission denied");
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
