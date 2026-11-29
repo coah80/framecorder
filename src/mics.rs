@@ -4,9 +4,8 @@
 //! 10-access.conf`): the raw mic, and the EQ, echo cancelling and noise
 //! suppression stages behind the Frame's own, refuse a link. So those don't count.
 //!
-//! Read from `pw-dump`, which takes ~30 ms on the Frame, so only while
-//! someone's picking. Shared with framecorder-sync.
-
+//! Read from `pw-dump` (~30 ms on the Frame), when someone opens the picker
+//! or the recorder connects or sees mics change. Shared with framecorder-sync.
 
 use std::process::Command;
 
@@ -75,7 +74,10 @@ pub fn parse(dump: &str) -> Vec<Mic> {
         .collect();
     mics.sort_by_key(|m| (m.label != "Frame", m.label.clone()));
     let used = match default.as_deref() {
-        Some(name) if bluetooth(name) => mics.iter().position(|m| m.name.starts_with(FRAME_MIC)),
+        Some(name) if bluetooth(name) => mics
+            .iter()
+            .position(|m| m.name.starts_with(FRAME_MIC))
+            .or_else(|| mics.iter().position(|m| !bluetooth(&m.name))),
         Some(name) => mics.iter().position(|m| m.name == name),
         None => None,
     };
@@ -85,7 +87,11 @@ pub fn parse(dump: &str) -> Vec<Mic> {
     mics
 }
 
+#[allow(dead_code)]
 pub fn target(picked: Option<&str>, mics: &[Mic]) -> Option<String> {
+    if mics.is_empty() {
+        return picked.map(String::from);
+    }
     let listed = |m: &&Mic| picked == Some(m.name.as_str());
     mics.iter().find(listed).or_else(|| mics.iter().find(|m| m.default)).map(|m| m.name.clone())
 }
@@ -103,12 +109,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The Frame's own chain as its pw-dump shows it, plus a USB mic and a
-    /// Bluetooth headset, each behind the loopback SteamOS makes for it.
     const FRAME: &str = "alsa_loopback_device.alsa_input.platform-sound.HiFi__Mic__source";
     const YETI: &str = "alsa_loopback_device.alsa_input.usb-Blue_Yeti-00.analog-stereo";
     const HEADSET: &str = "bluez_input.00_1B_66_A1_B2_C3";
+    const HEADSET_RAW: &str = "bluez_input.00_1B_66_A1_B2_C3.0";
 
+    /// The Frame's own chain as its pw-dump shows it, plus a USB mic and a
+    /// Bluetooth headset, each behind the loopback SteamOS makes for it.
     fn dump(default: &str) -> String {
         let node = |name: &str, description: &str, extra: Value| {
             let mut props = json!({"media.class": "Audio/Source", "node.name": name, "node.description": description});
@@ -148,16 +155,50 @@ mod tests {
 
     #[test]
     fn a_bluetooth_headset_steamos_defaults_to_is_only_recorded_when_picked() {
-        let mics = parse(&dump(HEADSET));
-        let defaults: Vec<_> = mics.iter().filter(|m| m.default).map(|m| m.name.as_str()).collect();
-        assert_eq!(defaults, [FRAME]);
-        assert_eq!(target(None, &mics).as_deref(), Some(FRAME));
-        assert_eq!(target(Some("alsa_input.unplugged"), &mics).as_deref(), Some(FRAME));
+        for bt_default in [HEADSET, HEADSET_RAW] {
+            let mics = parse(&dump(bt_default));
+            let defaults: Vec<_> = mics.iter().filter(|m| m.default).map(|m| m.name.as_str()).collect();
+            assert_eq!(defaults, [FRAME]);
+            assert_eq!(target(None, &mics).as_deref(), Some(FRAME));
+            assert_eq!(target(Some("alsa_input.unplugged"), &mics).as_deref(), Some(FRAME));
+            assert_eq!(target(Some(HEADSET), &mics).as_deref(), Some(HEADSET));
+        }
+
+        let only_bt = json!([
+            {"type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source", "node.name": HEADSET, "node.description": "Moded Headset",
+                "bluez5.loopback": true, "device.id": 90, "node.virtual": false,
+            }}},
+            {"type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"}, "metadata": [
+                {"key": "default.audio.source", "value": {"name": HEADSET}},
+            ]},
+        ])
+        .to_string();
+        let mics = parse(&only_bt);
+        assert_eq!(target(None, &mics), None);
         assert_eq!(target(Some(HEADSET), &mics).as_deref(), Some(HEADSET));
+
+        let usb_and_bt = json!([
+            {"type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source", "node.name": YETI, "node.description": "Yeti Stereo Microphone",
+                "alsa.loopback": true,
+            }}},
+            {"type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source", "node.name": HEADSET, "node.description": "Moded Headset",
+                "bluez5.loopback": true, "device.id": 90, "node.virtual": false,
+            }}},
+            {"type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"}, "metadata": [
+                {"key": "default.audio.source", "value": {"name": HEADSET}},
+            ]},
+        ])
+        .to_string();
+        let mics = parse(&usb_and_bt);
+        assert_eq!(target(None, &mics).as_deref(), Some(YETI));
 
         let mics = parse(&dump(YETI));
         assert_eq!(target(None, &mics).as_deref(), Some(YETI));
         assert_eq!(target(None, &[]), None);
+        assert_eq!(target(Some(HEADSET), &[]).as_deref(), Some(HEADSET));
     }
 
     #[test]

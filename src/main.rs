@@ -173,7 +173,7 @@ struct Args {
     #[arg(long)]
     mic: bool,
 
-    /// Which mic, by its PipeWire node name (`pw-dump` lists them). Without
+    /// Which mic, by its PipeWire node name (one the tab's mic picker lists). Without
     /// it, or while it isn't plugged in, the one SteamOS uses, or the Frame's
     /// own when that's a Bluetooth headset.
     #[arg(long, requires = "mic")]

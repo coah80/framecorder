@@ -249,8 +249,8 @@ pub struct RecordingSettings {
     pub panels: Option<bool>,
     /// The game and the mic on their own tracks too. Older headsets can't.
     pub split_audio: Option<bool>,
-    /// Which mic, by PipeWire node name, empty for the one SteamOS uses.
-    /// Older headsets can't pick.
+    /// Which mic, by PipeWire node name, empty for the default (SteamOS's mic,
+    /// or Frame's when that's Bluetooth). Older headsets can't pick.
     pub mic_source: Option<String>,
     /// The mics the headset has right now, its own first.
     pub mics: Option<Vec<MicChoice>>,

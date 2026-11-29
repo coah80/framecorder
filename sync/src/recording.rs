@@ -34,7 +34,7 @@ const KEYS: [(&str, &str); 15] = [
     ("folder", ""),
     ("game_audio", "true"),
     ("mic", "true"),
-    // a PipeWire node name, empty for the one SteamOS uses
+    // a PipeWire node name, empty for the default (SteamOS's mic, or Frame's when that's Bluetooth)
     ("mic_source", ""),
     ("split_audio", "true"),
     ("clips", "true"),
