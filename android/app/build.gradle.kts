@@ -15,8 +15,8 @@ android {
         minSdk = 29
         targetSdk = 37
         // major * 1_000_000 + minor * 1000 + patch, like Tauri counted
-        versionCode = 2000
-        versionName = "0.2.0"
+        versionCode = 2001
+        versionName = "0.2.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
