@@ -277,7 +277,7 @@ pub struct FolderChoice {
 pub struct MicChoice {
     pub name: String,
     pub label: String,
-    /// What SteamOS records from when nothing's picked.
+    /// What a recording uses when nothing's picked (SteamOS's mic, or Frame's when that's Bluetooth).
     pub default: bool,
 }
 

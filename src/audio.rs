@@ -37,7 +37,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// `mic` is the mic's PipeWire node name, None for the default one.
+    /// `mic` is the mic's PipeWire node name, None for SteamOS's mic (or the
+    /// Frame's own when that's a Bluetooth headset).
     pub fn start(sources: Vec<Source>, mic: Option<String>, tx: Sender<Msg>) -> Result<Self> {
         let (stop, stop_rx) = pw::channel::channel::<Terminate>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -158,6 +159,7 @@ fn capture(
 
     let linked = Rc::new(RefCell::new(initial_mic.clone()));
     let linked_gone = Rc::new(Cell::new(false));
+    let mic_failed = Rc::new(Cell::new(false));
     let next_mic: Rc<RefCell<Option<Option<String>>>> = Rc::new(RefCell::new(None));
     let _watch = if recording_mic {
         match watch_mics(mainloop, &core, mic, linked.clone(), linked_gone.clone(), next_mic.clone()) {
@@ -182,7 +184,7 @@ fn capture(
     let mut mic_stream = if recording_mic {
         match initial_mic.as_deref() {
             Some(target) => {
-                let s = open_stream(&core, Source::Mic, Some(target), tx.clone(), mainloop.clone(), lost.clone())?;
+                let s = open_stream(&core, Source::Mic, Some(target), tx.clone(), mainloop.clone(), mic_failed.clone())?;
                 log::info!("audio: capturing Mic from {target}");
                 Some(s)
             }
@@ -204,13 +206,30 @@ fn capture(
         if stopping.get() || lost.get() {
             break;
         }
+        if mic_failed.replace(false) {
+            mic_stream = None;
+            *linked.borrow_mut() = None;
+            linked_gone.set(false);
+            if next_mic.borrow().is_none() {
+                continue;
+            }
+        }
         let Some(target) = next_mic.borrow_mut().take() else {
             break;
         };
         mic_stream = None;
         if let Some(ref name) = target {
-            mic_stream = Some(open_stream(&core, Source::Mic, Some(name), tx.clone(), mainloop.clone(), lost.clone())?);
-            log::info!("audio: capturing Mic from {name}");
+            match open_stream(&core, Source::Mic, Some(name), tx.clone(), mainloop.clone(), mic_failed.clone()) {
+                Ok(s) => {
+                    mic_stream = Some(s);
+                    log::info!("audio: capturing Mic from {name}");
+                }
+                Err(e) => {
+                    log::warn!("audio: couldn't open Mic stream ({e:#}), connecting again");
+                    lost.set(true);
+                    break;
+                }
+            }
         } else {
             log::info!("audio: no mic available, waiting");
         }
@@ -229,7 +248,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 type MetadataEntry = (u32, pw::metadata::MetadataListener, pw::metadata::Metadata);
 
 struct MicWatch<'l> {
-    _found: pw::channel::AttachedReceiver<'l, Option<String>>,
+    _found: pw::channel::AttachedReceiver<'l, (u64, Option<String>)>,
     _listener: pw::registry::Listener,
     _metadata: std::rc::Rc<std::cell::RefCell<Vec<MetadataEntry>>>,
     _registry: pw::registry::RegistryRc,
@@ -243,31 +262,36 @@ fn watch_mics<'l>(
     linked_gone: std::rc::Rc<std::cell::Cell<bool>>,
     next_mic: std::rc::Rc<std::cell::RefCell<Option<Option<String>>>>,
 ) -> Result<MicWatch<'l>> {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::mpsc::RecvTimeoutError;
 
-    let (poke, pokes) = std::sync::mpsc::channel::<()>();
-    let (found_tx, found_rx) = pw::channel::channel::<Option<String>>();
+    let (poke, pokes) = std::sync::mpsc::channel::<u64>();
+    let (found_tx, found_rx) = pw::channel::channel::<(u64, Option<String>)>();
+    let latest = Rc::new(Cell::new(0u64));
     let picked = picked.map(String::from);
     std::thread::Builder::new().name("audio-mics".into()).spawn(move || {
-        while pokes.recv().is_ok() {
+        while let Ok(mut seq) = pokes.recv() {
             loop {
                 match pokes.recv_timeout(SETTLE) {
-                    Ok(()) => continue,
+                    Ok(s) => seq = s,
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
             let target = framecorder::mics::target(picked.as_deref(), &framecorder::mics::list());
-            let _ = found_tx.send(target);
+            let _ = found_tx.send((seq, target));
         }
     })?;
 
     let found = found_rx.attach(mainloop.loop_(), {
-        let (mainloop, linked, linked_gone, next_mic) = (mainloop.clone(), linked.clone(), linked_gone.clone(), next_mic);
-        move |target| {
+        let (mainloop, linked, linked_gone, next_mic, latest) =
+            (mainloop.clone(), linked.clone(), linked_gone.clone(), next_mic, latest.clone());
+        move |(seq, target)| {
+            if seq != latest.get() {
+                return;
+            }
             let changed = target != *linked.borrow() || (target.is_some() && linked_gone.get());
             if changed {
                 match target.as_deref() {
@@ -286,25 +310,30 @@ fn watch_mics<'l>(
     let listener = registry
         .add_listener_local()
         .global({
-            let (registry, metadata, mics, poke) = (registry.downgrade(), metadata.clone(), mics.clone(), poke.clone());
+            let (registry, metadata, mics, poke, latest) =
+                (registry.downgrade(), metadata.clone(), mics.clone(), poke.clone(), latest.clone());
             move |global| {
                 let Some(props) = global.props else { return };
                 match global.type_ {
                     pw::types::ObjectType::Node if props.get("media.class") == Some("Audio/Source") => {
                         if let Some(name) = props.get("node.name") {
                             mics.borrow_mut().insert(global.id, name.to_string());
-                            let _ = poke.send(());
+                            let seq = latest.get().wrapping_add(1);
+                            latest.set(seq);
+                            let _ = poke.send(seq);
                         }
                     }
                     pw::types::ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
                         let Some(registry) = registry.upgrade() else { return };
                         let Ok(bound) = registry.bind::<pw::metadata::Metadata, _>(global) else { return };
-                        let poke = poke.clone();
+                        let (poke, latest) = (poke.clone(), latest.clone());
                         let listener = bound
                             .add_listener_local()
                             .property(move |_, key, _, _| {
                                 if key.is_none_or(|k| k == "default.audio.source") {
-                                    let _ = poke.send(());
+                                    let seq = latest.get().wrapping_add(1);
+                                    latest.set(seq);
+                                    let _ = poke.send(seq);
                                 }
                                 0
                             })
@@ -323,7 +352,9 @@ fn watch_mics<'l>(
                     if linked.borrow().as_deref() == Some(name.as_str()) {
                         linked_gone.set(true);
                     }
-                    let _ = poke.send(());
+                    let seq = latest.get().wrapping_add(1);
+                    latest.set(seq);
+                    let _ = poke.send(seq);
                 }
             }
         })
@@ -340,7 +371,7 @@ fn open_stream<'c>(
     target: Option<&str>,
     tx: Sender<Msg>,
     mainloop: pw::main_loop::MainLoopRc,
-    lost: std::rc::Rc<std::cell::Cell<bool>>,
+    failed: std::rc::Rc<std::cell::Cell<bool>>,
 ) -> Result<Stream<'c>> {
     let mut props = pw::properties::properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
@@ -372,8 +403,8 @@ fn open_stream<'c>(
         .state_changed(move |_, _, _, new| {
             // a stream PipeWire's given up on: start over with a fresh connection
             if let pw::stream::StreamState::Error(e) = new {
-                log::warn!("audio: {source:?} stream failed ({e}), connecting again");
-                lost.set(true);
+                log::warn!("audio: {source:?} stream failed ({e})");
+                failed.set(true);
                 mainloop.quit();
             }
         })
