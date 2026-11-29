@@ -88,8 +88,8 @@ pub struct Recording {
     pub split_audio: Option<bool>,
     #[serde(default)]
     pub panels: Option<bool>,
-    /// Which mic, by PipeWire node name, empty for the one SteamOS uses.
-    /// Older headsets can't pick.
+    /// Which mic, by PipeWire node name, empty for the default (SteamOS's mic,
+    /// or Frame's when that's Bluetooth). Older headsets can't pick.
     #[serde(default)]
     pub mic_source: Option<String>,
     /// hevc or h264. Older headsets can't pick.
@@ -116,7 +116,7 @@ pub struct Recording {
 pub struct Mic {
     pub name: String,
     pub label: String,
-    /// What SteamOS records from when nothing's picked.
+    /// What a recording uses when nothing's picked (SteamOS's mic, or Frame's when that's Bluetooth).
     #[serde(default)]
     pub default: bool,
 }
@@ -218,6 +218,7 @@ pub enum ApiError {
         need: u64,
         free: u64,
     },
+    FolderUnavailable(String),
     Other(String),
 }
 
@@ -231,6 +232,7 @@ impl std::fmt::Display for ApiError {
             ApiError::Full { need, free } => {
                 write!(f, "needs {} free, there's {}", super::space::human(*need), super::space::human(*free))
             }
+            ApiError::FolderUnavailable(e) => write!(f, "{e}"),
             ApiError::Other(e) => write!(f, "{e}"),
         }
     }
@@ -498,9 +500,6 @@ impl Client {
             }
         } else {
             have = 0;
-        }
-        if let Some(dir) = part.parent() {
-            tokio::fs::create_dir_all(dir).await.map_err(io)?;
         }
         let mut file =
             tokio::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(part).await.map_err(io)?;

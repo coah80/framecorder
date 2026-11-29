@@ -10,7 +10,7 @@ use framecorder_app_lib::core::engine::{Forgot, Progress, State, Status};
 use framecorder_app_lib::core::pairlink;
 use framecorder_app_lib::core::store::Entry;
 use gpui::{
-    div, prelude::*, px, Context, FocusHandle, FontWeight, KeyDownEvent, ScrollHandle, SharedString,
+    div, prelude::*, px, Context, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString,
     SystemNotification, SystemNotificationAction, SystemNotificationResponse, Task, Window,
 };
 
@@ -160,6 +160,9 @@ pub struct FrameApp {
     pub live_view: live::View,
     /// which list is open on the frame page, by its name ("mic", "folder")
     pub menu: Option<&'static str>,
+    pub picking_folder: bool,
+    pub folder_pick_error: Option<String>,
+    folder_gen: u64,
     toast_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
@@ -201,19 +204,83 @@ impl FrameApp {
             // clips deleted or moved out of the folder leave the library on
             // their own. a look every couple of seconds is a stat per clip
             let engine = core.engine.clone();
-            tasks.push(cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                let engine = engine.clone();
-                let clips = cx.background_executor().spawn(async move { sync::library(&engine) }).await;
-                let alive = this.update(cx, |app, cx| {
-                    if clips.len() != app.clips.len() || clips.iter().zip(&app.clips).any(|(a, b)| a.key != b.key) {
-                        app.clips = clips;
-                        app.request_thumbs(cx);
-                        cx.notify();
+            let sink = core.sink.clone();
+            tasks.push(cx.spawn(async move |this, cx| {
+                enum FolderWatch {
+                    Unchanged,
+                    Ready,
+                    Unavailable(String),
+                }
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let engine = engine.clone();
+                    let sink = sink.clone();
+                    let (clips, checked_root, folder_change) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let clips = sync::library(&engine);
+                            let (root, require_existing) = sink.snapshot();
+                            let paused = engine.downloads_paused();
+                            let change = if paused {
+                                if !require_existing || root.is_dir() {
+                                    match sync::prepare_folder(&root, !require_existing) {
+                                        Ok(()) => FolderWatch::Ready,
+                                        Err(reason) => FolderWatch::Unavailable(reason),
+                                    }
+                                } else if root.exists() {
+                                    FolderWatch::Unavailable("isn't a folder".into())
+                                } else {
+                                    FolderWatch::Unavailable("folder not found".into())
+                                }
+                            } else if require_existing && !root.is_dir() {
+                                let reason = if root.exists() { "isn't a folder" } else { "folder not found" };
+                                FolderWatch::Unavailable(reason.into())
+                            } else {
+                                FolderWatch::Unchanged
+                            };
+                            (clips, root, change)
+                        })
+                        .await;
+                    let alive = this.update(cx, |app, cx| {
+                        let mut changed = false;
+                        if clips.len() != app.clips.len() || clips.iter().zip(&app.clips).any(|(a, b)| a.key != b.key) {
+                            app.clips = clips;
+                            app.request_thumbs(cx);
+                            changed = true;
+                        }
+                        if app.core.download_dir == checked_root {
+                            match folder_change {
+                                FolderWatch::Ready => {
+                                    if app.core.folder_error.is_some() || app.core.engine.downloads_paused() {
+                                        app.core.folder_error = None;
+                                        app.folder_pick_error = None;
+                                        app.core.engine.resume_downloads();
+                                        app.core.engine.retry_now();
+                                        app.sync_tray();
+                                        app.toast("save folder is back, resuming downloads", cx);
+                                        changed = true;
+                                    }
+                                }
+                                FolderWatch::Unavailable(reason) => {
+                                    let needs_update = app.core.folder_error.as_deref() != Some(reason.as_str())
+                                        || !app.core.engine.downloads_paused();
+                                    if needs_update {
+                                        app.core.folder_error = Some(reason.clone());
+                                        app.core.engine.pause_downloads(Some(reason));
+                                        app.sync_tray();
+                                        changed = true;
+                                    }
+                                }
+                                FolderWatch::Unchanged => {}
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
                     }
-                });
-                if alive.is_err() {
-                    break;
                 }
             }));
         }
@@ -268,6 +335,9 @@ impl FrameApp {
             report: report::State::new(cx.focus_handle()),
             live_view: live::View::new(cx.focus_handle()),
             menu: None,
+            picking_folder: false,
+            folder_pick_error: None,
+            folder_gen: 0,
             toast_task: None,
             _tasks: tasks,
         };
@@ -335,6 +405,10 @@ impl FrameApp {
                 }
             }
             Msg::Removed => self.refresh(),
+            Msg::DownloadsPaused => {
+                self.core.folder_error = self.core.engine.pause_reason();
+                self.sync_tray();
+            }
         }
         cx.notify();
     }
@@ -488,7 +562,182 @@ impl FrameApp {
     }
 
     pub fn open_folder(&mut self, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        if !self.core.download_dir.is_dir() {
+            if self.core.custom_folder.is_none() {
+                if std::fs::create_dir_all(&self.core.download_dir).is_err() {
+                    self.toast("the save folder isn't available", cx);
+                    return;
+                }
+            } else {
+                self.toast("the save folder isn't available", cx);
+                return;
+            }
+        }
         cx.open_with_system(&self.core.download_dir);
+    }
+
+    pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        if self.demo || self.picking_folder {
+            return;
+        }
+        self.picking_folder = true;
+        self.folder_pick_error = None;
+        cx.notify();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let choice = rx.await;
+            match choice {
+                Ok(Ok(Some(paths))) => {
+                    let Some(picked) = paths.into_iter().next() else {
+                        let _ = this.update(cx, |app, cx| {
+                            app.picking_folder = false;
+                            cx.notify();
+                        });
+                        return;
+                    };
+                    let check = picked.clone();
+                    let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, true) }).await;
+                    let _ = this.update(cx, |app, cx| {
+                        app.picking_folder = false;
+                        match valid {
+                            Ok(()) => app.apply_folder(picked, cx),
+                            Err(reason) => {
+                                app.folder_pick_error = Some(format!(
+                                    "can't save to {}: {reason}, pick another folder",
+                                    sidebar::short_path(&picked)
+                                ));
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+                Ok(Ok(None)) | Err(_) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.picking_folder = false;
+                        cx.notify();
+                    });
+                }
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.picking_folder = false;
+                        app.folder_pick_error = Some(format!("couldn't open the folder picker: {e}"));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_folder(&mut self, picked: PathBuf, cx: &mut Context<Self>) {
+        self.folder_gen = self.folder_gen.wrapping_add(1);
+        self.folder_pick_error = None;
+        let is_default = sync::same_folder(&picked, &self.core.default_dir);
+        let next_dir = if is_default { self.core.default_dir.clone() } else { picked };
+        let next_custom = (!is_default).then(|| next_dir.clone());
+        let changed = self.core.download_dir != next_dir || self.core.custom_folder != next_custom;
+        let was_paused = self.core.folder_error.is_some();
+        self.core.download_dir = next_dir.clone();
+        self.core.custom_folder = next_custom;
+        self.core.folder_error = None;
+        self.core.sink.set_root(next_dir.clone(), !is_default);
+        let saved = self.save_prefs(cx);
+        self.core.engine.resume_downloads();
+        self.core.engine.retry_now();
+        self.sync_tray();
+        if saved && (changed || was_paused) {
+            self.toast(format!("new clips will save to {}", sidebar::short_path(&next_dir)), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn reset_folder(&mut self, cx: &mut Context<Self>) {
+        if self.picking_folder {
+            return;
+        }
+        self.folder_pick_error = None;
+        let target = self.core.default_dir.clone();
+        if self.demo {
+            self.apply_folder(target, cx);
+            return;
+        }
+        let gen = self.folder_gen;
+        let check = target.clone();
+        cx.spawn(async move |this, cx| {
+            let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, true) }).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.folder_gen != gen {
+                    return;
+                }
+                match valid {
+                    Ok(()) => app.apply_folder(target, cx),
+                    Err(reason) => {
+                        app.folder_pick_error = Some(format!(
+                            "can't save to {}: {reason}, pick another folder",
+                            sidebar::short_path(&target)
+                        ));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn retry_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self.core.download_dir.clone();
+        let create = self.core.custom_folder.is_none();
+        if self.demo {
+            self.core.folder_error = None;
+            self.folder_pick_error = None;
+            self.toast("save folder is back, resuming downloads", cx);
+            cx.notify();
+            return;
+        }
+        let gen = self.folder_gen;
+        let check = dir.clone();
+        cx.spawn(async move |this, cx| {
+            let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, create) }).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.folder_gen != gen || app.core.download_dir != dir {
+                    return;
+                }
+                match valid {
+                    Ok(()) => {
+                        app.core.folder_error = None;
+                        app.folder_pick_error = None;
+                        app.core.engine.resume_downloads();
+                        app.core.engine.retry_now();
+                        app.refresh();
+                        app.request_thumbs(cx);
+                        app.sync_tray();
+                        app.toast("save folder is back, resuming downloads", cx);
+                        cx.notify();
+                    }
+                    Err(reason) => {
+                        app.core.folder_error = Some(reason.clone());
+                        app.core.engine.pause_downloads(Some(reason));
+                        app.sync_tray();
+                        app.toast("still can't reach that folder", cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn dismiss_folder_pick_error(&mut self, cx: &mut Context<Self>) {
+        self.folder_pick_error = None;
+        cx.notify();
     }
 
     /// puts a clip in the trash (the recycle bin on windows), where it can
@@ -601,14 +850,22 @@ impl FrameApp {
         cx.notify();
     }
 
-    fn save_prefs(&mut self, cx: &mut Context<Self>) {
+    fn save_prefs(&mut self, cx: &mut Context<Self>) -> bool {
         if self.demo {
-            return;
+            return true;
         }
-        let p = prefs::Prefs { background: self.background, grid: self.grid, notify: self.notify, stats: self.stats };
+        let p = prefs::Prefs {
+            background: self.background,
+            grid: self.grid,
+            notify: self.notify,
+            stats: self.stats,
+            folder: self.core.custom_folder.clone(),
+        };
         if let Err(e) = prefs::save(&self.core.state_dir, &p) {
             self.toast(format!("couldn't save that: {e}"), cx);
+            return false;
         }
+        true
     }
 
     // the library's search box

@@ -136,7 +136,7 @@ impl FrameApp {
 
     pub fn sync_tray(&self) {
         if let Some(t) = &self.tray {
-            t.refresh(&self.statuses, target(&self.statuses, &self.live));
+            t.refresh(&self.statuses, target(&self.statuses, &self.live), self.core.folder_error.is_some());
         }
     }
 

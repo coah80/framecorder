@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::app::{narrow, Filter, FrameApp, Thumb};
+use crate::sidebar::short_path;
 use crate::sync::Clip;
 use crate::theme::{self, a, c};
 use crate::widgets::{card, data, icon, kind_chip, label, outline, primary, spinner, title};
@@ -62,6 +63,9 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
                 .flex()
                 .flex_col()
                 .gap(px(26.))
+                .when_some(app.core.folder_error.clone(), |d, reason| {
+                    d.child(folder_problem(app, &reason, cx))
+                })
                 .children(problems)
                 .children(days(app, &shown, selecting, narrow, today, cx)),
         )
@@ -223,6 +227,145 @@ fn layout_button(name: &'static str, on: bool, grid: bool, cx: &mut Context<Fram
         .when(on, |d| d.bg(c(theme::SURFACE1)))
         .on_click(cx.listener(move |app, _, _, cx| app.set_grid(grid, cx)))
         .child(icon(name, 16., c(fg)))
+}
+
+fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> AnyElement {
+    let custom = app.core.custom_folder.is_some();
+    let tint = theme::RED;
+    let body = if custom {
+        "downloads are paused until this folder is available again, or pick another folder."
+    } else {
+        "downloads are paused until it's writable again, or pick another folder."
+    };
+    let choose = if app.picking_folder {
+        primary("fix-folder-pick", "choose folder").flex_none().h(px(40.)).opacity(0.45).cursor_default()
+    } else {
+        primary("fix-folder-pick", "choose folder")
+            .flex_none()
+            .h(px(40.))
+            .on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx)))
+    };
+    let use_default = if app.picking_folder {
+        outline("fix-folder-default", "use the default folder").h(px(40.)).opacity(0.45).cursor_default()
+    } else {
+        outline("fix-folder-default", "use the default folder")
+            .h(px(40.))
+            .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
+    };
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .rounded(px(16.))
+        .bg(a(tint, 0.05))
+        .border_1()
+        .border_color(a(tint, 0.22))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(18.))
+                .p(px(20.))
+                .child(
+                    div()
+                        .size(px(40.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(12.))
+                        .bg(a(tint, 0.12))
+                        .child(icon("folder", 20., c(tint))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .font_family(theme::HEADING)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(17.))
+                                        .text_color(c(tint))
+                                        .child("save folder isn't available"),
+                                )
+                                .child(div().text_color(c(theme::SUBTEXT1)).child(body)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(
+                                    data(short_path(&app.core.download_dir))
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(c(theme::OVERLAY2)),
+                                )
+                                .child(
+                                    data(format!("· {reason}"))
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(c(theme::OVERLAY2)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(choose)
+                                .child(
+                                    outline("fix-folder-retry", "try again")
+                                        .h(px(40.))
+                                        .on_click(cx.listener(|app, _, _, cx| app.retry_folder(cx))),
+                                )
+                                .when(custom, |d| d.child(use_default)),
+                        ),
+                ),
+        )
+        .when_some(app.folder_pick_error.clone(), |d, err| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(20.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(a(tint, 0.22))
+                    .child(icon("info", 15., c(tint)))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(tint)).child(err))
+                    .child(
+                        div()
+                            .id("dismiss-clips-folder-error")
+                            .size(px(22.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(a(tint, 0.14)))
+                            .on_click(cx.listener(|app, _, _, cx| app.dismiss_folder_pick_error(cx)))
+                            .child(icon("x", 12., c(tint))),
+                    ),
+            )
+        })
+        .into_any_element()
 }
 
 /// a frame that can't sync gets a whole panel saying why, and what to do

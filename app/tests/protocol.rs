@@ -73,7 +73,7 @@ async fn unpair_forgets_locally_even_when_the_headset_is_older() {
         let engine = Engine::new(
             tokio::runtime::Handle::current(),
             dir.path(),
-            Arc::new(DirSink { root: dir.path().join("videos") }),
+            Arc::new(DirSink::new(dir.path().join("videos"))),
             Arc::new(Quiet),
             "test",
             "desktop/test".into(),
@@ -116,7 +116,7 @@ async fn engine_delivers_settings_events_and_stops_its_session() {
     let engine = Engine::new(
         tokio::runtime::Handle::current(),
         dir.path(),
-        Arc::new(DirSink { root: dir.path().join("videos") }),
+        Arc::new(DirSink::new(dir.path().join("videos"))),
         Arc::new(SettingsEvents(tx)),
         "test",
         "desktop/test".into(),
@@ -174,7 +174,7 @@ async fn failed_update_check_retries_the_requested_update_promptly() {
     let engine = Engine::new(
         tokio::runtime::Handle::current(),
         dir.path(),
-        Arc::new(DirSink { root: dir.path().join("videos") }),
+        Arc::new(DirSink::new(dir.path().join("videos"))),
         Arc::new(UpdateEvents(tx)),
         "test",
         "desktop/test".into(),
@@ -193,4 +193,240 @@ async fn failed_update_check_retries_the_requested_update_promptly() {
     assert!(!update.updating);
     let requests: Vec<_> = requests.try_iter().collect();
     assert_eq!(requests.iter().filter(|r| r.line.starts_with("GET /update ")).count(), 2);
+}
+
+struct PauseEvents {
+    synced: tokio::sync::mpsc::UnboundedSender<framecorder_app_lib::core::store::Entry>,
+    paused: tokio::sync::mpsc::UnboundedSender<Option<String>>,
+}
+
+impl framecorder_app_lib::core::engine::Listener for PauseEvents {
+    fn status(&self, _: &framecorder_app_lib::core::engine::Status) {}
+    fn progress(&self, _: &framecorder_app_lib::core::engine::Progress) {}
+    fn synced(&self, entry: &framecorder_app_lib::core::store::Entry) {
+        let _ = self.synced.send(entry.clone());
+    }
+    fn downloads_paused(&self, reason: Option<&str>) {
+        let _ = self.paused.send(reason.map(str::to_string));
+    }
+}
+
+#[tokio::test]
+async fn missing_custom_folder_pauses_without_recreating_and_resumes_into_new_folder() {
+    use framecorder_app_lib::core::{
+        engine::{DirSink, Engine, State},
+        store::{Host, Hosts},
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let hello = json!({"name":"frame","version":1,"fingerprint":"unused"}).to_string();
+    let clip = json!([{"id":"c-1","kind":"clip","name":"clip1.mp4","size":5,"duration_s":2.0,"created":100}]).to_string();
+    let (addr, fp, requests, task) = support::server(vec![
+        (200, "application/json", hello),
+        (200, "text/event-stream", ": keepalive\n\n".into()),
+        (200, "application/json", clip),
+        (404, "application/json", "{}".into()),
+        (200, "video/mp4", "hello".into()),
+        (403, "application/json", r#"{"error":"delete off"}"#.into()),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("unplugged/vr");
+    let replacement = dir.path().join("other-drive");
+    std::fs::create_dir_all(&replacement).unwrap();
+
+    Hosts::load(dir.path())
+        .upsert(Host { fingerprint: fp.clone(), name: "frame".into(), addr, token: "t".into(), device_id: "d".into(), paired_at: 0 })
+        .unwrap();
+
+    let (synced_tx, mut synced_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (paused_tx, mut paused_rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Arc::new(DirSink::managed(missing.clone(), true));
+    let engine = Engine::new(
+        tokio::runtime::Handle::current(),
+        dir.path(),
+        sink.clone(),
+        Arc::new(PauseEvents { synced: synced_tx, paused: paused_tx }),
+        "test",
+        "desktop/test".into(),
+    );
+    engine.start_all();
+
+    let reason = tokio::time::timeout(Duration::from_secs(2), paused_rx.recv()).await.unwrap().unwrap();
+    assert!(reason.is_some());
+    assert!(!missing.exists());
+    assert_eq!(engine.statuses()[0].state, State::Connected);
+    assert!(engine.downloads_paused());
+
+    sink.set_root(replacement.clone(), true);
+    engine.resume_downloads();
+
+    let resumed = tokio::time::timeout(Duration::from_secs(2), paused_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(resumed, None);
+
+    let entry = tokio::time::timeout(Duration::from_secs(2), synced_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(entry.location, replacement.join("clips/clip1.mp4").to_string_lossy());
+    assert_eq!(std::fs::read(&entry.location).unwrap(), b"hello");
+    assert!(!missing.exists());
+
+    let seen = tokio::task::spawn_blocking(move || {
+        (0..6).map(|_| requests.recv_timeout(Duration::from_secs(2)).unwrap()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    assert!(seen.iter().any(|r| r.line.starts_with("GET /clips/c-1/file ")));
+    assert!(seen.iter().any(|r| r.line.starts_with("DELETE /clips/c-1 ")));
+
+    engine.stop().await;
+    task.join().unwrap();
+}
+
+#[tokio::test]
+async fn folder_deleted_mid_http_request_pauses_without_recreating() {
+    use framecorder_app_lib::core::{
+        engine::{DirSink, Engine, State},
+        store::{Host, Hosts},
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let custom = dir.path().join("removable/vr");
+    let replacement = dir.path().join("healthy");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::create_dir_all(&replacement).unwrap();
+
+    let remove_custom = custom.clone();
+    let hello = json!({"name":"frame","version":1,"fingerprint":"unused"}).to_string();
+    let clip = json!([{"id":"c-1","kind":"clip","name":"clip1.mp4","size":5,"duration_s":2.0,"created":100}]).to_string();
+    let (addr, fp, requests, task) = support::server_with_hook(
+        vec![
+            (200, "application/json", hello),
+            (200, "text/event-stream", ": keepalive\n\n".into()),
+            (200, "application/json", clip),
+            (404, "application/json", "{}".into()),
+            (200, "video/mp4", "hello".into()),
+            (200, "video/mp4", "hello".into()),
+            (403, "application/json", r#"{"error":"delete off"}"#.into()),
+        ],
+        move |line| {
+            if line.starts_with("GET /clips/c-1/file ") && remove_custom.exists() {
+                let _ = std::fs::remove_dir_all(&remove_custom);
+            }
+        },
+    );
+
+    Hosts::load(dir.path())
+        .upsert(Host { fingerprint: fp.clone(), name: "frame".into(), addr, token: "t".into(), device_id: "d".into(), paired_at: 0 })
+        .unwrap();
+
+    let (synced_tx, mut synced_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (paused_tx, mut paused_rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Arc::new(DirSink::managed(custom.clone(), true));
+    let engine = Engine::new(
+        tokio::runtime::Handle::current(),
+        dir.path(),
+        sink.clone(),
+        Arc::new(PauseEvents { synced: synced_tx, paused: paused_tx }),
+        "test",
+        "desktop/test".into(),
+    );
+    engine.start_all();
+
+    let reason = tokio::time::timeout(Duration::from_secs(2), paused_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(reason.as_deref(), Some("folder not found"));
+    assert!(!custom.exists());
+    assert_eq!(engine.statuses()[0].state, State::Connected);
+    assert!(synced_rx.try_recv().is_err());
+
+    sink.set_root(replacement.clone(), true);
+    engine.resume_downloads();
+
+    let entry = tokio::time::timeout(Duration::from_secs(2), synced_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(entry.location, replacement.join("clips/clip1.mp4").to_string_lossy());
+    assert_eq!(std::fs::read(&entry.location).unwrap(), b"hello");
+    assert!(!custom.exists());
+
+    let seen = tokio::task::spawn_blocking(move || {
+        (0..7).map(|_| requests.recv_timeout(Duration::from_secs(2)).unwrap()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen.iter().filter(|r| r.line.starts_with("GET /clips/c-1/file ")).count(), 2);
+    assert_eq!(seen.iter().filter(|r| r.line.starts_with("DELETE /clips/c-1 ")).count(), 1);
+
+    engine.stop().await;
+    task.join().unwrap();
+}
+
+#[tokio::test]
+async fn folder_switch_mid_transfer_retries_in_new_folder_without_pausing() {
+    use framecorder_app_lib::core::{
+        engine::{DirSink, Engine},
+        store::{Host, Hosts},
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let old_root = dir.path().join("old-drive");
+    let new_root = dir.path().join("new-drive");
+    std::fs::create_dir_all(&old_root).unwrap();
+    std::fs::create_dir_all(&new_root).unwrap();
+
+    let sink = Arc::new(DirSink::managed(old_root.clone(), true));
+    let hook_sink = sink.clone();
+    let hook_old = old_root.clone();
+    let hook_new = new_root.clone();
+    let hello = json!({"name":"frame","version":1,"fingerprint":"unused"}).to_string();
+    let clip = json!([{"id":"c-1","kind":"clip","name":"clip1.mp4","size":5,"duration_s":2.0,"created":100}]).to_string();
+    let (addr, fp, requests, task) = support::server_with_hook(
+        vec![
+            (200, "application/json", hello),
+            (200, "text/event-stream", ": keepalive\n\n".into()),
+            (200, "application/json", clip),
+            (404, "application/json", "{}".into()),
+            (200, "video/mp4", "hello".into()),
+            (200, "video/mp4", "hello".into()),
+            (403, "application/json", r#"{"error":"delete off"}"#.into()),
+        ],
+        move |line| {
+            if line.starts_with("GET /clips/c-1/file ") && hook_old.exists() {
+                hook_sink.set_root(hook_new.clone(), true);
+                let _ = std::fs::remove_dir_all(&hook_old);
+            }
+        },
+    );
+
+    Hosts::load(dir.path())
+        .upsert(Host { fingerprint: fp.clone(), name: "frame".into(), addr, token: "t".into(), device_id: "d".into(), paired_at: 0 })
+        .unwrap();
+
+    let (synced_tx, mut synced_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (paused_tx, mut paused_rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(
+        tokio::runtime::Handle::current(),
+        dir.path(),
+        sink.clone(),
+        Arc::new(PauseEvents { synced: synced_tx, paused: paused_tx }),
+        "test",
+        "desktop/test".into(),
+    );
+    engine.start_all();
+
+    let entry = tokio::time::timeout(Duration::from_secs(2), synced_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(entry.location, new_root.join("clips/clip1.mp4").to_string_lossy());
+    assert_eq!(std::fs::read(&entry.location).unwrap(), b"hello");
+    assert!(!old_root.exists());
+    assert!(!engine.downloads_paused());
+    assert!(paused_rx.try_recv().is_err());
+
+    let _ = tokio::task::spawn_blocking(move || {
+        (0..7).map(|_| requests.recv_timeout(Duration::from_secs(2)).unwrap()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+
+    engine.stop().await;
+    task.join().unwrap();
 }

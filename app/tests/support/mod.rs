@@ -12,6 +12,13 @@ pub struct Request {
 }
 
 pub fn server(responses: Vec<(u16, &'static str, String)>) -> (String, String, mpsc::Receiver<Request>, std::thread::JoinHandle<()>) {
+    server_with_hook(responses, |_| {})
+}
+
+pub fn server_with_hook(
+    responses: Vec<(u16, &'static str, String)>,
+    mut on_request: impl FnMut(&str) + Send + 'static,
+) -> (String, String, mpsc::Receiver<Request>, std::thread::JoinHandle<()>) {
     let made = rcgen::generate_simple_self_signed(vec!["framecorder.local".into()]).unwrap();
     let cert = CertificateDer::from(made.cert.der().to_vec());
     let fp = sha256_hex(cert.as_ref());
@@ -50,6 +57,7 @@ pub fn server(responses: Vec<(u16, &'static str, String)>) -> (String, String, m
             }
             let mut data = vec![0; length];
             tls.read_exact(&mut data).unwrap();
+            on_request(&line);
             tx.send(Request { line, headers, body: String::from_utf8(data).unwrap() }).unwrap();
             write!(tls.get_mut(), "HTTP/1.1 {status} OK\r\nConnection: close\r\nContent-Type: {content_type}\r\n").unwrap();
             if content_type != "text/event-stream" {

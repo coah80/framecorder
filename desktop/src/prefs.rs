@@ -3,11 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
+use framecorder_app_lib::core::store::write_atomic;
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "prefs.json";
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     /// closing the window leaves it syncing from the tray. off: closing quits,
@@ -18,11 +19,13 @@ pub struct Prefs {
     /// a system notification per clip that lands
     pub notify: bool,
     pub stats: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { background: true, grid: true, notify: true, stats: true }
+        Self { background: true, grid: true, notify: true, stats: true, folder: None }
     }
 }
 
@@ -35,5 +38,34 @@ pub fn load(dir: &Path) -> Prefs {
 }
 
 pub fn save(dir: &Path, prefs: &Prefs) -> std::io::Result<()> {
-    std::fs::write(path(dir), serde_json::to_vec_pretty(prefs)?)
+    write_atomic(&path(dir), &serde_json::to_vec_pretty(prefs)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_round_trips_and_older_prefs_stay_compatible() {
+        let dir = std::env::temp_dir().join(format!("framecorder-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(path(&dir), r#"{"background":false,"grid":false,"notify":true,"stats":false}"#).unwrap();
+        let old = load(&dir);
+        assert_eq!(old.folder, None);
+        assert!(!old.background);
+        assert!(!old.grid);
+        assert!(!old.stats);
+
+        save(&dir, &old).unwrap();
+        let raw = std::fs::read_to_string(path(&dir)).unwrap();
+        assert!(!raw.contains("\"folder\""));
+
+        let custom = Prefs { folder: Some(PathBuf::from("/mnt/games/framecorder")), ..old };
+        save(&dir, &custom).unwrap();
+        assert_eq!(load(&dir), custom);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
