@@ -290,6 +290,9 @@ fn open_stream<'c>(
     if let Some(target) = target {
         props.insert("target.object", target.to_string());
         props.insert("node.dont-fallback", "true");
+        props.insert("node.dont-move", "true");
+        props.insert("node.dont-reconnect", "true");
+        props.insert("node.linger", "true");
     }
 
     let stream = pw::stream::StreamBox::new(core, "framecorder", props).context("creating audio stream")?;
