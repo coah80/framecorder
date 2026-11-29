@@ -83,7 +83,7 @@ pub struct Settings {
     pub folder: String,
     pub game_audio: bool,
     pub mic: bool,
-    /// Which mic, by PipeWire node name. Empty is the one SteamOS uses.
+    /// Which mic, by PipeWire node name. Empty uses the default (SteamOS's mic, or Frame's when that's Bluetooth).
     pub mic_source: String,
     /// Also keep the game and the mic on their own tracks, for editing.
     pub split_audio: bool,

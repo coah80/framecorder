@@ -88,8 +88,8 @@ pub struct Recording {
     pub split_audio: Option<bool>,
     #[serde(default)]
     pub panels: Option<bool>,
-    /// Which mic, by PipeWire node name, empty for the one SteamOS uses.
-    /// Older headsets can't pick.
+    /// Which mic, by PipeWire node name, empty for the default (SteamOS's mic,
+    /// or Frame's when that's Bluetooth). Older headsets can't pick.
     #[serde(default)]
     pub mic_source: Option<String>,
     /// hevc or h264. Older headsets can't pick.
@@ -116,7 +116,7 @@ pub struct Recording {
 pub struct Mic {
     pub name: String,
     pub label: String,
-    /// What SteamOS records from when nothing's picked.
+    /// What a recording uses when nothing's picked (SteamOS's mic, or Frame's when that's Bluetooth).
     #[serde(default)]
     pub default: bool,
 }
