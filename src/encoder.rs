@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use v4l2r::bindings as v4l2;
 
 use crate::gpu::Nv12Layout;
@@ -228,14 +228,71 @@ pub fn find_device() -> Result<PathBuf> {
     bail!("no hardware video encoder found")
 }
 
-impl Encoder {
-    pub fn open(path: &Path, cfg: Config, output_buffers: u32) -> Result<Self> {
-        let file = OpenOptions::new()
+/// How long to keep trying an encoder that refuses a new session. A recorder
+/// that just quit can still be tearing its session down in the driver.
+const OPEN_PATIENCE: Duration = Duration::from_secs(2);
+
+fn open_device(path: &Path) -> Result<File> {
+    let deadline = Instant::now() + OPEN_PATIENCE;
+    loop {
+        let err = match OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(path)
-            .with_context(|| format!("opening encoder {}", path.display()))?;
+        {
+            Ok(file) => return Ok(file),
+            Err(e) => e,
+        };
+        // EEXIST and EAGAIN aren't about files here: the iris driver answers
+        // a session it can't start with them, as well as with EBUSY.
+        let refused = matches!(err.raw_os_error(), Some(libc::EBUSY | libc::EAGAIN | libc::EEXIST));
+        if !refused {
+            return Err(err).with_context(|| format!("opening encoder {}", path.display()));
+        }
+        if Instant::now() >= deadline {
+            return Err(refused_error(path, &err));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Says why the encoder won't start a session and what to do about it.
+fn refused_error(path: &Path, err: &io::Error) -> anyhow::Error {
+    log::warn!("{} refused a new session: {err}", path.display());
+    let users = users_of(path);
+    if users.is_empty() {
+        anyhow!("The headset's video encoder stopped responding. Restart the headset to record again")
+    } else {
+        anyhow!(
+            "The video encoder is in use by {}. Close that and try again, or restart the headset",
+            users.join(", ")
+        )
+    }
+}
+
+/// Other processes with the encoder open, as "name (pid N)".
+fn users_of(path: &Path) -> Vec<String> {
+    let Ok(node) = std::fs::canonicalize(path) else { return Vec::new() };
+    let me = std::process::id().to_string();
+    let mut users = Vec::new();
+    for proc in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let pid = proc.file_name().to_string_lossy().into_owned();
+        if pid == me || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let mut fds = std::fs::read_dir(proc.path().join("fd")).into_iter().flatten().flatten();
+        if fds.any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t == node)) {
+            let name = std::fs::read_to_string(proc.path().join("comm")).unwrap_or_default();
+            users.push(format!("{} (pid {pid})", name.trim()));
+        }
+    }
+    users
+}
+
+impl Encoder {
+    pub fn open(path: &Path, cfg: Config, output_buffers: u32) -> Result<Self> {
+        let file = open_device(path)?;
         let fd = file.as_raw_fd();
 
         unsafe {
