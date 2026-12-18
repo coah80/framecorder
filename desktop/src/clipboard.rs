@@ -1,16 +1,62 @@
-//! putting video files themselves on the clipboard, so they paste into discord,
-//! a chat, a file manager or an editor as the files. gpui's clipboard only
-//! writes text and images (its `ExternalPaths` entry is dropped by every
-//! platform's writer), so each os gets the small bit of native code it needs.
-
 use std::path::PathBuf;
 
-/// the files pasted anywhere take a copy. `Err` is plain words for a toast
-pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
+pub struct Prepared {
+    paths: Vec<PathBuf>,
+    png: Option<Vec<u8>>,
+    #[cfg(windows)]
+    dib: Option<Vec<u8>>,
+}
+
+pub fn prepare(paths: Vec<PathBuf>) -> Result<Prepared, String> {
     if paths.is_empty() {
         return Err("nothing to copy".into());
     }
-    os::copy(paths)
+    let png = png_payload(&paths);
+    #[cfg(windows)]
+    let dib = png.as_deref().and_then(|bytes| {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.into_rgba8();
+        Some(dib_from_rgba(image.width(), image.height(), image.as_raw()))
+    });
+    Ok(Prepared {
+        paths,
+        png,
+        #[cfg(windows)]
+        dib,
+    })
+}
+
+pub fn write(prepared: Prepared) -> Result<(), String> {
+    os::copy(prepared)
+}
+
+fn png_payload(paths: &[PathBuf]) -> Option<Vec<u8>> {
+    match paths {
+        [path] if crate::thumbs::is_png(path) => std::fs::read(path).ok(),
+        _ => None,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn dib_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let stride = width as usize * 4;
+    if stride == 0 || height == 0 || stride.checked_mul(height as usize) != Some(rgba.len()) {
+        return Vec::new();
+    }
+    let mut dib = Vec::with_capacity(40 + rgba.len());
+    dib.extend(40u32.to_le_bytes());
+    dib.extend(width.to_le_bytes());
+    dib.extend(height.to_le_bytes());
+    dib.extend(1u16.to_le_bytes());
+    dib.extend(32u16.to_le_bytes());
+    dib.extend(0u32.to_le_bytes());
+    dib.extend((rgba.len() as u32).to_le_bytes());
+    dib.resize(40, 0);
+    for row in rgba.rchunks_exact(stride) {
+        for pixel in row.chunks_exact(4) {
+            dib.extend([pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+    }
+    dib
 }
 
 /// `file://` uris, one per line, the way `text/uri-list` wants them. anything
@@ -54,17 +100,14 @@ fn hdrop(paths: &[PathBuf]) -> Vec<u16> {
 
 #[cfg(target_os = "linux")]
 mod os {
-    //! a tiny x client that owns the CLIPBOARD selection and answers paste
-    //! requests until another app copies something. on wayland the
-    //! compositor bridges it through xwayland, which every desktop has, so
-    //! one path covers both. the thread exits when the selection is taken
-
-    use std::path::PathBuf;
+    use std::os::fd::AsRawFd;
     use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
-    use x11rb::connection::Connection;
+    use x11rb::connection::{Connection, RequestConnection};
     use x11rb::protocol::xproto::{
-        Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent,
+        Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+        PropMode, Property, SelectionNotifyEvent,
         SelectionRequestEvent, WindowClass, SELECTION_NOTIFY_EVENT,
     };
     use x11rb::protocol::Event;
@@ -72,20 +115,23 @@ mod os {
     use x11rb::wrapper::ConnectionExt as _;
     use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
 
-    /// what a paste can ask for: the files for file managers, discord and
-    /// editors, the paths as text for a terminal
     const FILE_TARGETS: [&str; 2] = ["text/uri-list", "x-special/gnome-copied-files"];
     const TEXT_TARGETS: [&str; 4] = ["UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING"];
 
     struct Offer {
         uris: String,
+        gnome: String,
+        png: Option<Vec<u8>>,
         text: String,
     }
 
-    pub fn copy(paths: &[PathBuf]) -> Result<(), String> {
+    pub fn copy(prepared: super::Prepared) -> Result<(), String> {
+        let uris = super::uri_list(&prepared.paths);
         let offer = Offer {
-            uris: super::uri_list(paths),
-            text: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"),
+            gnome: format!("copy\n{}", uris.replace("\r\n", "\n").trim_end()),
+            uris,
+            png: prepared.png,
+            text: prepared.paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"),
         };
         let (ready, owned) = mpsc::channel();
         std::thread::Builder::new()
@@ -114,6 +160,8 @@ mod os {
         window: u32,
         clipboard: Atom,
         targets: Atom,
+        png: Atom,
+        incr: Atom,
         files: Vec<Atom>,
         text: Vec<Atom>,
     }
@@ -141,6 +189,8 @@ mod os {
         };
         let clipboard = atom("CLIPBOARD")?;
         let targets = atom("TARGETS")?;
+        let png = atom("image/png")?;
+        let incr = atom("INCR")?;
         let files = FILE_TARGETS.iter().map(|t| atom(t)).collect::<Result<Vec<_>, _>>()?;
         let text = TEXT_TARGETS.iter().map(|t| atom(t)).collect::<Result<Vec<_>, _>>()?;
         conn.set_selection_owner(window, clipboard, CURRENT_TIME).map_err(|e| e.to_string())?;
@@ -150,15 +200,58 @@ mod os {
         }
         conn.flush().map_err(|e| e.to_string())?;
         log::debug!("clipboard: holding {} bytes of uris", offer.uris.len());
-        Ok(Owner { conn, window, clipboard, targets, files, text })
+        Ok(Owner { conn, window, clipboard, targets, png, incr, files, text })
     }
 
-    fn answer(owner: &Owner, offer: &Offer) -> Result<(), String> {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    struct Transfer<'a> {
+        window: u32,
+        property: Atom,
+        target: Atom,
+        remaining: &'a [u8],
+        deadline: Instant,
+    }
+
+    fn answer(owner: &Owner, offer: &Offer) -> Result<(), Box<dyn std::error::Error>> {
+        let conn = &owner.conn;
+        let limit = conn.maximum_request_bytes() - 32;
+        let mut pending: Vec<Transfer> = Vec::new();
+        let mut owned = true;
         loop {
-            match owner.conn.wait_for_event().map_err(|e| e.to_string())? {
+            let now = Instant::now();
+            for i in (0..pending.len()).rev() {
+                if pending[i].deadline <= now {
+                    let window = pending.swap_remove(i).window;
+                    if !pending.iter().any(|t| t.window == window) {
+                        let attrs = ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT);
+                        conn.change_window_attributes(window, &attrs)?;
+                    }
+                }
+            }
+            conn.flush()?;
+            let event = if let Some(deadline) = pending.iter().map(|t| t.deadline).min() {
+                let Some(event) = conn.poll_for_event()? else {
+                    let mut fd = libc::pollfd { fd: conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    let timeout = deadline.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
+                    if unsafe { libc::poll(&mut fd, 1, timeout) } < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.kind() != std::io::ErrorKind::Interrupted {
+                            return Err(err.into());
+                        }
+                    }
+                    continue;
+                };
+                event
+            } else if owned {
+                conn.wait_for_event()?
+            } else {
+                return Ok(());
+            };
+            match event {
                 Event::SelectionRequest(req) if req.owner == owner.window => {
                     let property = if req.property == Atom::from(AtomEnum::NONE) { req.target } else { req.property };
-                    let given = give(owner, offer, &req, property).map_err(|e| e.to_string())?;
+                    let given = give(owner, offer, &req, property, limit, &mut pending)?;
                     let notify = SelectionNotifyEvent {
                         response_type: SELECTION_NOTIFY_EVENT,
                         sequence: 0,
@@ -168,107 +261,146 @@ mod os {
                         target: req.target,
                         property: if given { property } else { Atom::from(AtomEnum::NONE) },
                     };
-                    owner.conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify).map_err(|e| e.to_string())?;
-                    owner.conn.flush().map_err(|e| e.to_string())?;
+                    conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify)?;
                 }
-                Event::SelectionClear(ev) if ev.selection == owner.clipboard => return Ok(()),
+                Event::PropertyNotify(ev) if ev.state == Property::DELETE => {
+                    let Some(t) = pending.iter_mut().find(|t| t.window == ev.window && t.property == ev.atom) else {
+                        continue;
+                    };
+                    let (chunk, rest) = t.remaining.split_at(limit.min(t.remaining.len()));
+                    conn.change_property8(PropMode::APPEND, t.window, t.property, t.target, chunk)?;
+                    t.remaining = rest;
+                    t.deadline = if chunk.is_empty() { Instant::now() } else { Instant::now() + TIMEOUT };
+                }
+                Event::SelectionClear(ev) if ev.selection == owner.clipboard => owned = false,
                 _ => {}
             }
         }
     }
 
-    /// writes what was asked for onto the requestor's window. false means
-    /// we don't have that target
-    fn give(owner: &Owner, offer: &Offer, req: &SelectionRequestEvent, property: Atom) -> Result<bool, x11rb::errors::ConnectionError> {
+    fn give<'a>(
+        owner: &Owner, offer: &'a Offer, req: &SelectionRequestEvent, property: Atom,
+        limit: usize, pending: &mut Vec<Transfer<'a>>,
+    ) -> Result<bool, x11rb::errors::ConnectionError> {
         let conn = &owner.conn;
+        let window = req.requestor;
+        if pending.iter().any(|t| t.window == window && t.property == property) {
+            return Ok(false);
+        }
         if req.target == owner.targets {
             let mut list = vec![owner.targets];
             list.extend(&owner.files);
-            list.extend(&owner.text);
-            conn.change_property32(PropMode::REPLACE, req.requestor, property, AtomEnum::ATOM, &list)?;
-            return Ok(true);
-        }
-        let body = if owner.files.contains(&req.target) {
-            // gnome's own format says what to do with the files, then lists them
-            if req.target == owner.files[1] {
-                format!("copy\n{}", offer.uris.replace("\r\n", "\n").trim_end())
-            } else {
-                offer.uris.clone()
+            if offer.png.is_some() {
+                list.push(owner.png);
             }
+            list.extend(&owner.text);
+            return Ok(conn.change_property32(PropMode::REPLACE, window, property, AtomEnum::ATOM, &list)?.check().is_ok());
+        }
+        let body = if req.target == owner.png {
+            let Some(png) = offer.png.as_deref() else { return Ok(false) };
+            png
+        } else if req.target == owner.files[0] {
+            offer.uris.as_bytes()
+        } else if req.target == owner.files[1] {
+            offer.gnome.as_bytes()
         } else if owner.text.contains(&req.target) {
-            offer.text.clone()
+            offer.text.as_bytes()
         } else {
             return Ok(false);
         };
-        conn.change_property8(PropMode::REPLACE, req.requestor, property, req.target, body.as_bytes())?;
-        Ok(true)
+        if body.len() <= limit {
+            return Ok(conn.change_property8(PropMode::REPLACE, window, property, req.target, body)?.check().is_ok());
+        }
+        let attrs = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        if conn.change_window_attributes(window, &attrs)?.check().is_err() {
+            return Ok(false);
+        }
+        let length = u32::try_from(body.len()).unwrap_or(u32::MAX);
+        let started = conn.change_property32(PropMode::REPLACE, window, property, owner.incr, &[length])?.check().is_ok();
+        pending.push(Transfer {
+            window, property, target: req.target, remaining: body,
+            deadline: if started { Instant::now() + TIMEOUT } else { Instant::now() },
+        });
+        Ok(started)
     }
 }
 
 #[cfg(windows)]
 mod os {
-    //! `CF_HDROP`, what explorer, discord and everything else read files from
-
-    use std::path::PathBuf;
-
-    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-    use windows_sys::Win32::System::Ole::CF_HDROP;
+    use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
-    pub fn copy(paths: &[PathBuf]) -> Result<(), String> {
-        let payload = super::hdrop(paths);
-        let bytes = payload.len() * std::mem::size_of::<u16>();
-        unsafe {
-            let global = GlobalAlloc(GMEM_MOVEABLE, bytes);
-            if global.is_null() {
-                return Err("out of memory for the clipboard".into());
-            }
-            let dest = GlobalLock(global);
-            if dest.is_null() {
-                GlobalFree(global);
-                return Err("couldn't lock clipboard memory".into());
-            }
-            std::ptr::copy_nonoverlapping(payload.as_ptr(), dest as *mut u16, payload.len());
+    unsafe fn set(format: u32, bytes: &[u8]) -> bool {
+        if format == 0 || bytes.is_empty() {
+            return false;
+        }
+        let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+        if global.is_null() {
+            return false;
+        }
+        let dest = GlobalLock(global);
+        if !dest.is_null() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.cast(), bytes.len());
             GlobalUnlock(global);
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                GlobalFree(global);
+            if !SetClipboardData(format, global).is_null() {
+                return true;
+            }
+        }
+        GlobalFree(global);
+        false
+    }
+
+    pub fn copy(prepared: super::Prepared) -> Result<(), String> {
+        let files: Vec<u8> = super::hdrop(&prepared.paths).into_iter().flat_map(u16::to_le_bytes).collect();
+        unsafe {
+            if OpenClipboard(GetActiveWindow()) == 0 {
                 return Err("another app has the clipboard open, try again".into());
             }
-            let set = EmptyClipboard() != 0 && !SetClipboardData(CF_HDROP as u32, global as HANDLE).is_null();
-            CloseClipboard();
-            if set {
-                // the clipboard owns the memory now
-                Ok(())
-            } else {
-                GlobalFree(global);
-                Err("windows refused the files".into())
+            let written = EmptyClipboard() != 0 && set(CF_HDROP as u32, &files);
+            if written {
+                if let Some(bytes) = prepared.png {
+                    let format = RegisterClipboardFormatW(windows_sys::w!("PNG"));
+                    set(format, &bytes);
+                }
+                if let Some(bytes) = prepared.dib {
+                    set(CF_DIB as u32, &bytes);
+                }
             }
+            CloseClipboard();
+            if written { Ok(()) } else { Err("windows refused the files".into()) }
         }
     }
 }
 
 #[cfg(target_os = "macos")]
 mod os {
-    //! file urls on the general pasteboard, which finder, discord and
-    //! everything else take as the files
-
-    use std::path::PathBuf;
-
-    use cocoa::appkit::NSPasteboard;
+    use cocoa::appkit::{NSPasteboard, NSPasteboardTypePNG};
     use cocoa::base::{id, nil, YES};
-    use cocoa::foundation::{NSArray, NSAutoreleasePool, NSString, NSURL};
+    use cocoa::foundation::{NSArray, NSAutoreleasePool, NSData, NSString, NSURL};
 
-    pub fn copy(paths: &[PathBuf]) -> Result<(), String> {
+    pub fn copy(prepared: super::Prepared) -> Result<(), String> {
         unsafe {
             let pool = NSAutoreleasePool::new(nil);
-            let urls: Vec<id> = paths
+            let urls: Vec<id> = prepared
+                .paths
                 .iter()
                 .map(|p| NSURL::fileURLWithPath_(nil, NSString::alloc(nil).init_str(&p.to_string_lossy()).autorelease()))
                 .collect();
             let pasteboard = NSPasteboard::generalPasteboard(nil);
             pasteboard.clearContents();
             let written = pasteboard.writeObjects(NSArray::arrayWithObjects(nil, &urls)) == YES;
+            if written {
+                if let Some(bytes) = prepared.png {
+                    let data = NSData::dataWithBytes_length_(nil, bytes.as_ptr().cast(), bytes.len() as _);
+                    pasteboard.addTypes_owner(NSArray::arrayWithObjects(nil, &[NSPasteboardTypePNG]), nil);
+                    pasteboard.setData_forType(data, NSPasteboardTypePNG);
+                }
+            }
             pool.drain();
             if written {
                 Ok(())
@@ -282,6 +414,26 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_readable_png_adds_an_image() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let path = root.join("../assets/framecorder-banner.png");
+        assert_eq!(png_payload(std::slice::from_ref(&path)).unwrap(), include_bytes!("../../assets/framecorder-banner.png"));
+        assert!(png_payload(&[path.clone(), path]).is_none());
+        assert!(png_payload(&[root.join("Cargo.toml")]).is_none());
+        assert!(png_payload(&[root.join("missing.png")]).is_none());
+        assert!(crate::thumbs::is_png(std::path::Path::new("shot.PnG")));
+    }
+
+    #[test]
+    fn dib_has_a_32_bit_header_and_bottom_up_bgra_rows() {
+        let dib = dib_from_rgba(2, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        assert_eq!(&dib[..16], &[40, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0]);
+        assert_eq!(&dib[16..24], &[0, 0, 0, 0, 16, 0, 0, 0]);
+        assert_eq!(&dib[24..40], &[0; 16]);
+        assert_eq!(&dib[40..], &[11, 10, 9, 12, 15, 14, 13, 16, 3, 2, 1, 4, 7, 6, 5, 8]);
+    }
 
     #[test]
     fn uris_keep_plain_paths_and_escape_the_rest() {

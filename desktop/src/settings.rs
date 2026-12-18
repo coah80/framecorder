@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString};
 
-use crate::app::{status_color, status_text, FrameApp, Page};
+use crate::app::{status_color, status_text, FolderKind, FrameApp, Page};
 use crate::sidebar::short_path;
 use crate::{format, sync};
 use crate::theme::{self, a, c};
@@ -177,7 +177,8 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                         .child(text("anonymous stats", "once a day: this app's version, system, how it's set up and how many files it synced. nothing about you or your videos"))
                         .child(switch("stats", app.stats).on_click(cx.listener(|app, _, _, cx| app.set_stats(!app.stats, cx)))),
                 )
-                .child(folder_row(app, cx))
+                .child(folder_row(app, FolderKind::Videos, cx))
+                .child(folder_row(app, FolderKind::Screenshots, cx))
                 .child(
                     row(false)
                         .child(name("quit framecorder"))
@@ -187,25 +188,17 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
         ))
 }
 
-fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
-    let custom = app.core.custom_folder.is_some();
-    let missing = app.core.folder_error.is_some();
-    let change = if app.picking_folder {
-        outline("change-folder", "change").opacity(0.45).cursor_default()
-    } else {
-        outline("change-folder", "change").on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx)))
-    };
-    let reset = if app.picking_folder {
-        outline("reset-folder", "reset").opacity(0.45).cursor_default()
-    } else {
-        outline("reset-folder", "reset").on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
-    };
-    let use_default = if app.picking_folder {
-        outline("use-default-folder", "use the default folder").opacity(0.45).cursor_default()
-    } else {
-        outline("use-default-folder", "use the default folder")
-            .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
-    };
+fn folder_row(app: &FrameApp, kind: FolderKind, cx: &mut Context<FrameApp>) -> Div {
+    let custom = kind.custom(&app.core);
+    let missing = kind.error(&app.core).is_some();
+    let busy = app.picking_folder.is_some();
+    let button = |id: &'static str, title: &str| outline((id, kind as usize), title).px(px(10.));
+    let change = button("change-folder", "change")
+        .when(busy, |d| d.opacity(0.45).cursor_default())
+        .when(!busy, |d| d.on_click(cx.listener(move |app, _, _, cx| app.choose_folder(kind, cx))));
+    let reset = button("reset-folder", "reset")
+        .when(busy, |d| d.opacity(0.45).cursor_default())
+        .when(!busy, |d| d.on_click(cx.listener(move |app, _, _, cx| app.reset_folder(kind, cx))));
     let head = row(false)
         .child(
             div()
@@ -214,9 +207,9 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().font_weight(FontWeight::MEDIUM).child("files are saved to"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(format!("{} are saved to", kind.name())))
                 .child(
-                    data(short_path(&app.core.download_dir))
+                    data(short_path(kind.path(&app.core)))
                         .truncate()
                         .text_size(px(12.))
                         .text_color(c(if missing { theme::RED } else { theme::SUBTEXT0 })),
@@ -231,7 +224,7 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                 .when(custom && !missing, |d| d.child(reset))
                 .child(change)
                 .when(!missing, |d| {
-                    d.child(outline("open", "open").on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
+                    d.child(button("open", "open").on_click(cx.listener(move |app, _, _, cx| app.open_folder(kind, cx))))
                 }),
         );
 
@@ -239,90 +232,6 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
         .flex()
         .flex_col()
         .child(head)
-        .when_some(app.core.folder_error.clone(), |d, reason| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(14.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .bg(a(theme::RED, 0.05))
-                    .border_t_1()
-                    .border_color(a(theme::RED, 0.22))
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(10.))
-                            .bg(a(theme::RED, 0.12))
-                            .child(icon("folder", 18., c(theme::RED))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(180.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(theme::RED))
-                                    .child("save folder isn't available"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(c(theme::SUBTEXT1))
-                                    .child(format!("{reason}. downloads are paused until it's back.")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                outline("retry-folder", "try again")
-                                    .on_click(cx.listener(|app, _, _, cx| app.retry_folder(cx))),
-                            )
-                            .when(custom, |d| d.child(use_default)),
-                    ),
-            )
-        })
-        .when_some(app.folder_pick_error.clone(), |d, err| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(16.))
-                    .py(px(10.))
-                    .bg(a(theme::RED, 0.05))
-                    .border_t_1()
-                    .border_color(a(theme::RED, 0.22))
-                    .child(icon("info", 15., c(theme::RED)))
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(theme::RED)).child(err))
-                    .child(
-                        div()
-                            .id("dismiss-folder-error")
-                            .size(px(22.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(a(theme::RED, 0.14)))
-                            .on_click(cx.listener(|app, _, _, cx| app.dismiss_folder_pick_error(cx)))
-                            .child(icon("x", 12., c(theme::RED))),
-                    ),
-            )
-        })
+        .when(missing, |d| d.child(crate::clips::folder_problem(app, kind, cx)))
+        .when(!missing, |d| d.child(crate::clips::folder_pick_error(app, kind, cx)))
 }

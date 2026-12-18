@@ -23,7 +23,6 @@ pub struct Live {
     /// framecorder is too old to have them
     pub asked: bool,
     pub asking: bool,
-    /// a command on its way: "record", "stop" or "clip"
     pub sending: Option<&'static str>,
 }
 
@@ -136,7 +135,8 @@ impl FrameApp {
 
     pub fn sync_tray(&self) {
         if let Some(t) = &self.tray {
-            t.refresh(&self.statuses, target(&self.statuses, &self.live), self.core.folder_error.is_some());
+            let unavailable = self.core.folder_error.is_some() || self.core.screenshots_folder_error.is_some();
+            t.refresh(&self.statuses, target(&self.statuses, &self.live), unavailable);
         }
     }
 
@@ -224,8 +224,6 @@ impl FrameApp {
 
     // commands
 
-    /// asks a frame to `record`, `stop` or `clip`. from the tray the window
-    /// may be closed, so how it went is said in a notification
     pub fn command(&mut self, fingerprint: &str, what: &'static str, from_tray: bool, cx: &mut Context<Self>) {
         let l = self.live_mut(fingerprint);
         if l.sending.is_some() {
@@ -286,6 +284,15 @@ impl FrameApp {
         if let Some((s, _)) = target(&self.statuses, &self.live) {
             let fp = s.fingerprint.clone();
             self.command(&fp, "clip", true, cx);
+        }
+    }
+
+    pub fn tray_screenshot(&mut self, cx: &mut Context<Self>) {
+        if let Some((s, r)) = target(&self.statuses, &self.live) {
+            if r.screenshots {
+                let fp = s.fingerprint.clone();
+                self.command(&fp, "screenshot", true, cx);
+            }
         }
     }
 

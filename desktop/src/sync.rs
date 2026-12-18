@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use framecorder_app_lib::core::api::{About, Recording, Remote};
-pub use framecorder_app_lib::core::engine::prepare_folder;
 use framecorder_app_lib::core::engine::{DirSink, Engine, Listener, Progress, Status};
 use framecorder_app_lib::core::store::Entry;
 use framecorder_app_lib::headless::default_state_dir;
@@ -24,7 +23,6 @@ pub enum Msg {
     Recording(String, Recording),
     /// a frame's battery and storage, by fingerprint. None once we've lost touch
     About(String, Option<About>),
-    DownloadsPaused,
 }
 
 struct Bridge(async_channel::Sender<Msg>);
@@ -62,10 +60,6 @@ impl Listener for Bridge {
     fn about(&self, host: &str, about: Option<&About>) {
         let _ = self.0.try_send(Msg::About(host.to_string(), about.cloned()));
     }
-
-    fn downloads_paused(&self, _reason: Option<&str>) {
-        let _ = self.0.try_send(Msg::DownloadsPaused);
-    }
 }
 
 #[derive(Clone)]
@@ -77,7 +71,28 @@ pub struct Core {
     pub default_dir: PathBuf,
     pub custom_folder: Option<PathBuf>,
     pub folder_error: Option<String>,
+    pub screenshots_dir: PathBuf,
+    pub custom_screenshots_folder: Option<PathBuf>,
+    pub screenshots_folder_error: Option<String>,
     pub state_dir: PathBuf,
+}
+
+pub type FolderErrors = (Option<String>, Option<String>);
+
+pub fn folder_errors((root, required, shots): &(PathBuf, bool, Option<PathBuf>), probe: bool) -> FolderErrors {
+    let (videos, images) = DirSink::check_folders(root, *required, shots.as_deref(), probe);
+    (videos.err(), images.err())
+}
+
+impl Core {
+    pub fn set_folders(&mut self, videos: Option<PathBuf>, screenshots: Option<PathBuf>) {
+        self.download_dir = videos.clone().unwrap_or_else(|| self.default_dir.clone());
+        self.screenshots_dir = screenshots.clone().unwrap_or_else(|| self.download_dir.join("screenshots"));
+        self.sink.set_root(self.download_dir.clone(), videos.is_some());
+        self.sink.set_screenshots(screenshots.clone());
+        self.custom_folder = videos;
+        self.custom_screenshots_folder = screenshots;
+    }
 }
 
 /// where clips land: ~/Videos/framecorder (~/Movies/framecorder on a mac)
@@ -106,31 +121,20 @@ pub fn state_dir() -> PathBuf {
 /// starts syncing every paired frame. a demo gets an empty state and folder of
 /// its own, so nothing real is touched
 pub fn start(rt: tokio::runtime::Handle, demo: bool) -> Result<(Core, async_channel::Receiver<Msg>), String> {
-    let (state_dir, default_dir, custom_folder, download_dir, require_existing, folder_error) = if demo {
-        let tmp = crate::demo::dir();
-        let dl = tmp.join("clips");
-        std::fs::create_dir_all(&tmp).map_err(|e| format!("can't use {}: {e}", tmp.display()))?;
-        std::fs::create_dir_all(&dl).map_err(|e| format!("can't use {}: {e}", dl.display()))?;
-        (tmp, dl.clone(), None, dl, false, None)
-    } else {
-        let state = state_dir();
-        std::fs::create_dir_all(&state).map_err(|e| format!("can't use {}: {e}", state.display()))?;
-        let default = default_download_dir()?;
-        let saved = prefs::load(&state).folder.filter(|p| !p.as_os_str().is_empty() && !same_folder(p, &default));
-        match saved {
-            Some(custom) => {
-                let err = prepare_folder(&custom, false).err();
-                (state, default, Some(custom.clone()), custom, true, err)
-            }
-            None => {
-                let err = prepare_folder(&default, true).err();
-                (state, default.clone(), None, default, false, err)
-            }
-        }
-    };
-
+    let state_dir = if demo { crate::demo::dir() } else { state_dir() };
+    std::fs::create_dir_all(&state_dir).map_err(|e| format!("can't use {}: {e}", state_dir.display()))?;
+    let default_dir = if demo { state_dir.join("clips") } else { default_download_dir()? };
+    let saved = if demo { prefs::Prefs::default() } else { prefs::load(&state_dir) };
+    let custom_folder = custom_path(saved.folder, &default_dir);
+    let download_dir = custom_folder.clone().unwrap_or_else(|| default_dir.clone());
+    let default_images = download_dir.join("screenshots");
+    let custom_screenshots_folder = custom_path(saved.screenshots_folder, &default_images);
+    let screenshots_dir = custom_screenshots_folder.clone().unwrap_or(default_images);
     let (tx, rx) = async_channel::unbounded();
-    let sink = Arc::new(DirSink::managed(download_dir.clone(), require_existing));
+    let sink = Arc::new(DirSink::managed_with_screenshots(
+        download_dir.clone(), custom_folder.is_some(), custom_screenshots_folder.clone(),
+    ));
+    let (folder_error, screenshots_folder_error) = folder_errors(&sink.snapshot_all(), true);
     let engine = Engine::new(
         rt.clone(),
         &state_dir,
@@ -139,13 +143,20 @@ pub fn start(rt: tokio::runtime::Handle, demo: bool) -> Result<(Core, async_chan
         &framecorder_app_lib::core::device_name(),
         format!("desktop/{}", env!("CARGO_PKG_VERSION")),
     );
-    if let Some(reason) = &folder_error {
+    if let Some(reason) = folder_error.as_ref().or(screenshots_folder_error.as_ref()) {
         engine.pause_downloads(Some(reason.clone()));
     }
     if !demo {
         engine.start_all();
     }
-    Ok((Core { engine, sink, rt, download_dir, default_dir, custom_folder, folder_error, state_dir }, rx))
+    Ok((Core {
+        engine, sink, rt, download_dir, default_dir, custom_folder, folder_error, state_dir,
+        screenshots_dir, custom_screenshots_folder, screenshots_folder_error,
+    }, rx))
+}
+
+pub fn custom_path(path: Option<PathBuf>, default: &Path) -> Option<PathBuf> {
+    path.filter(|p| !p.as_os_str().is_empty() && !same_folder(p, default))
 }
 
 /// a clip, the way the ui shows it
@@ -236,6 +247,10 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn check_folder(dir: &Path, create: bool) -> Result<(), String> {
+        DirSink::check_folders(dir, !create, None, true).0
+    }
+
     #[test]
     fn instance_lock_handoff() {
         let dir = std::env::temp_dir().join(format!("framecorder-instance-{}", std::process::id()));
@@ -261,24 +276,24 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
 
         let missing = base.join("unplugged");
-        assert_eq!(prepare_folder(&missing, false).unwrap_err(), "folder not found");
+        assert_eq!(check_folder(&missing, false).unwrap_err(), "folder not found");
         assert!(!missing.exists());
 
         let created = base.join("picked");
-        prepare_folder(&created, true).unwrap();
+        check_folder(&created, true).unwrap();
         assert!(created.is_dir());
         assert_eq!(std::fs::read_dir(&created).unwrap().count(), 0);
         assert!(same_folder(&created, &created.join(".")));
 
         let file = base.join("not-a-dir");
         std::fs::write(&file, b"x").unwrap();
-        assert_eq!(prepare_folder(&file, false).unwrap_err(), "isn't a folder");
-        assert_eq!(prepare_folder(&file, true).unwrap_err(), "isn't a folder");
+        assert_eq!(check_folder(&file, false).unwrap_err(), "isn't a folder");
+        assert_eq!(check_folder(&file, true).unwrap_err(), "isn't a folder");
 
         let blocked = base.join("blocked");
         std::fs::create_dir_all(&blocked).unwrap();
         std::fs::write(blocked.join("clips"), b"x").unwrap();
-        assert_eq!(prepare_folder(&blocked, true).unwrap_err(), "a file named clips is in the way");
+        assert_eq!(check_folder(&blocked, true).unwrap_err(), "a file named clips is in the way");
 
         #[cfg(unix)]
         if unsafe { libc::geteuid() } != 0 {
@@ -286,7 +301,7 @@ mod tests {
             let ro = base.join("readonly");
             std::fs::create_dir_all(&ro).unwrap();
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-            assert_eq!(prepare_folder(&ro, true).unwrap_err(), "permission denied");
+            assert_eq!(check_folder(&ro, true).unwrap_err(), "permission denied");
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 

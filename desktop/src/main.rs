@@ -50,8 +50,8 @@ usage:
   framecorder-desktop                  start the app
   framecorder-desktop --minimized      start in the tray, if it's set to keep running
   framecorder-desktop --demo <screen>  made up frames and clips, nothing syncs.
-                                       screens: clips, screenshots, list, clips-selecting, list-selecting, syncing, unreachable, pair, settings,
-                                       settings-folder, settings-folder-missing, settings-folder-error, folder-missing, frame,
+                                       screens: clips, screenshots, lightbox, screenshots-empty, list, clips-selecting, list-selecting, syncing, unreachable, pair, settings,
+                                       settings-screenshots, settings-folder, settings-folder-missing, settings-folder-error, folder-missing, frame,
                                        frame-recording, frame-paused, frame-old, frame-closed, frame-unreachable, frame-syncing,
                                        frame-eye, frame-blended, frame-no-blend, frame-locked, frame-mics, frame-folders, check, live,
                                        live-connecting, live-on, live-fullscreen, live-error, live-old, live-no-ffmpeg, report,
@@ -207,7 +207,7 @@ fn main() {
         let app = cx.new(|cx| {
             let mut app = FrameApp::new(core, rx, is_demo, cx);
             if let Some(screen) = &demo {
-                demo::seed(&mut app, screen);
+                demo::seed(&mut app, screen, cx);
                 app.request_thumbs(cx);
             }
             if closed_old {
@@ -243,16 +243,20 @@ fn main() {
                                 cx.update(|cx| match msg {
                                     TrayMsg::Open => open_main(cx),
                                     TrayMsg::SyncNow => cx.global::<Main>().app.clone().update(cx, |app, cx| {
-                                        if app.core.folder_error.is_some() {
-                                            app.retry_folder(cx);
+                                        if let Some(kind) = app::FolderKind::ALL.into_iter().find(|k| k.error(&app.core).is_some()) {
+                                            app.retry_folder(kind, cx);
+                                        } else {
+                                            app.core.engine.retry_now();
                                         }
-                                        app.core.engine.retry_now();
                                     }),
                                     TrayMsg::Record => {
                                         cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_record(cx))
                                     }
                                     TrayMsg::Clip => {
                                         cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_clip(cx))
+                                    }
+                                    TrayMsg::Screenshot => {
+                                        cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_screenshot(cx))
                                     }
                                     TrayMsg::Quit => cx.global::<Main>().app.clone().update(cx, |app, cx| app.quit(cx)),
                                 });

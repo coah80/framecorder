@@ -15,6 +15,7 @@ pub enum TrayMsg {
     /// start or stop recording, whichever the frame's up for
     Record,
     Clip,
+    Screenshot,
     Quit,
 }
 
@@ -24,6 +25,7 @@ pub struct Tray {
     /// the remote: only in the menu while a frame can take commands
     record: MenuItem,
     clip: MenuItem,
+    screenshot: MenuItem,
     remote_sep: PredefinedMenuItem,
     remote_shown: Cell<bool>,
 }
@@ -35,6 +37,7 @@ pub fn create(icon: &image::RgbaImage, tx: async_channel::Sender<TrayMsg>) -> Re
     let quit = MenuItem::with_id("quit", "Quit", true, None);
     let record = MenuItem::with_id("record", "Start recording", true, None);
     let clip = MenuItem::with_id("clip", "Save clip", true, None);
+    let screenshot = MenuItem::with_id("screenshot", "Take screenshot", true, None);
     let menu = Menu::with_items(&[&open, &sync, &PredefinedMenuItem::separator(), &quit]).map_err(|e| e.to_string())?;
 
     let (w, h) = icon.dimensions();
@@ -47,6 +50,7 @@ pub fn create(icon: &image::RgbaImage, tx: async_channel::Sender<TrayMsg>) -> Re
             "sync" => TrayMsg::SyncNow,
             "record" => TrayMsg::Record,
             "clip" => TrayMsg::Clip,
+            "screenshot" => TrayMsg::Screenshot,
             "quit" => TrayMsg::Quit,
             _ => return,
         };
@@ -66,7 +70,7 @@ pub fn create(icon: &image::RgbaImage, tx: async_channel::Sender<TrayMsg>) -> Re
         .with_icon(icon)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Tray { icon, menu, record, clip, remote_sep: PredefinedMenuItem::separator(), remote_shown: Cell::new(false) })
+    Ok(Tray { icon, menu, record, clip, screenshot, remote_sep: PredefinedMenuItem::separator(), remote_shown: Cell::new(false) })
 }
 
 impl Tray {
@@ -91,11 +95,7 @@ impl Tray {
             Some((_, r)) => {
                 if !self.remote_shown.get() {
                     // under "Open framecorder", above everything else
-                    let put = self
-                        .menu
-                        .insert(&self.remote_sep, 1)
-                        .and_then(|_| self.menu.insert(&self.record, 2))
-                        .and_then(|_| self.menu.insert(&self.clip, 3));
+                    let put = self.menu.insert_items(&[&self.remote_sep, &self.record, &self.clip, &self.screenshot], 1);
                     match put {
                         Ok(()) => self.remote_shown.set(true),
                         Err(e) => log::warn!("couldn't put the remote in the tray menu: {e}"),
@@ -103,8 +103,10 @@ impl Tray {
                 }
                 self.record.set_text(if r.recording { "Stop recording" } else { "Start recording" });
                 self.clip.set_enabled(r.clip_ready && !r.recording);
+                self.screenshot.set_enabled(r.screenshots);
             }
             None if self.remote_shown.get() => {
+                let _ = self.menu.remove(&self.screenshot);
                 let _ = self.menu.remove(&self.clip);
                 let _ = self.menu.remove(&self.record);
                 let _ = self.menu.remove(&self.remote_sep);

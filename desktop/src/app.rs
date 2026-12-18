@@ -1,6 +1,9 @@
 //! the app's state and everything it can do. the screens that draw it are in
 //! sidebar.rs, clips.rs, frame.rs, live.rs, report.rs, pair.rs and settings.rs.
 
+mod folders;
+pub use folders::FolderKind;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -10,7 +13,7 @@ use framecorder_app_lib::core::engine::{Forgot, Progress, State, Status};
 use framecorder_app_lib::core::pairlink;
 use framecorder_app_lib::core::store::Entry;
 use gpui::{
-    div, prelude::*, px, Context, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString,
+    div, prelude::*, px, Context, FocusHandle, FontWeight, KeyDownEvent, ScrollHandle, SharedString,
     SystemNotification, SystemNotificationAction, SystemNotificationResponse, Task, Window,
 };
 
@@ -111,6 +114,13 @@ impl Speed {
     }
 }
 
+pub struct ScreenshotView {
+    pub key: String,
+    pub path: PathBuf,
+    pub dims: Option<(u32, u32)>,
+    pub cache: gpui::Entity<gpui::RetainAllImageCache>,
+}
+
 pub struct FrameApp {
     pub core: Core,
     pub demo: bool,
@@ -122,7 +132,8 @@ pub struct FrameApp {
     pub search: FocusHandle,
     /// the library itself holds the keyboard when nothing else does, for ctrl+f
     pub library: FocusHandle,
-    pub screenshot: Option<(PathBuf, gpui::Entity<gpui::RetainAllImageCache>)>,
+    pub screenshot: Option<ScreenshotView>,
+    deleting_screenshots: HashSet<String>,
     /// the gallery's scrolling, so a drag can scroll it at the edges
     pub gallery: ScrollHandle,
     pub selection: Selection,
@@ -162,8 +173,8 @@ pub struct FrameApp {
     pub live_view: live::View,
     /// which list is open on the frame page, by its name ("mic", "folder")
     pub menu: Option<&'static str>,
-    pub picking_folder: bool,
-    pub folder_pick_error: Option<String>,
+    pub picking_folder: Option<FolderKind>,
+    pub folder_pick_error: [Option<String>; 2],
     folder_gen: u64,
     toast_task: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
@@ -208,78 +219,28 @@ impl FrameApp {
             let engine = core.engine.clone();
             let sink = core.sink.clone();
             tasks.push(cx.spawn(async move |this, cx| {
-                enum FolderWatch {
-                    Unchanged,
-                    Ready,
-                    Unavailable(String),
-                }
                 loop {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let Ok(gen) = this.read_with(cx, |app, _| app.folder_gen) else { break };
                     let engine = engine.clone();
-                    let sink = sink.clone();
-                    let (clips, checked_root, folder_change) = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let clips = sync::library(&engine);
-                            let (root, require_existing) = sink.snapshot();
-                            let paused = engine.downloads_paused();
-                            let change = if paused {
-                                if !require_existing || root.is_dir() {
-                                    match sync::prepare_folder(&root, !require_existing) {
-                                        Ok(()) => FolderWatch::Ready,
-                                        Err(reason) => FolderWatch::Unavailable(reason),
-                                    }
-                                } else if root.exists() {
-                                    FolderWatch::Unavailable("isn't a folder".into())
-                                } else {
-                                    FolderWatch::Unavailable("folder not found".into())
-                                }
-                            } else if require_existing && !root.is_dir() {
-                                let reason = if root.exists() { "isn't a folder" } else { "folder not found" };
-                                FolderWatch::Unavailable(reason.into())
-                            } else {
-                                FolderWatch::Unchanged
-                            };
-                            (clips, root, change)
-                        })
-                        .await;
+                    let targets = sink.snapshot_all();
+                    let (clips, checked, errors, probed) = cx.background_executor().spawn(async move {
+                        let probe = engine.downloads_paused();
+                        let errors = sync::folder_errors(&targets, probe);
+                        (sync::library(&engine), targets, errors, probe)
+                    }).await;
                     let alive = this.update(cx, |app, cx| {
-                        let mut changed = false;
                         if clips.len() != app.clips.len()
                             || clips.iter().zip(&app.clips).any(|(a, b)| a.key != b.key || a.location != b.location)
                         {
                             app.set_clips(clips);
                             app.request_thumbs(cx);
-                            changed = true;
-                        }
-                        if app.core.download_dir == checked_root {
-                            match folder_change {
-                                FolderWatch::Ready => {
-                                    if app.core.folder_error.is_some() || app.core.engine.downloads_paused() {
-                                        app.core.folder_error = None;
-                                        app.folder_pick_error = None;
-                                        app.core.engine.resume_downloads();
-                                        app.core.engine.retry_now();
-                                        app.sync_tray();
-                                        app.toast("save folder is back, resuming downloads", cx);
-                                        changed = true;
-                                    }
-                                }
-                                FolderWatch::Unavailable(reason) => {
-                                    let needs_update = app.core.folder_error.as_deref() != Some(reason.as_str())
-                                        || !app.core.engine.downloads_paused();
-                                    if needs_update {
-                                        app.core.folder_error = Some(reason.clone());
-                                        app.core.engine.pause_downloads(Some(reason));
-                                        app.sync_tray();
-                                        changed = true;
-                                    }
-                                }
-                                FolderWatch::Unchanged => {}
-                            }
-                        }
-                        if changed {
                             cx.notify();
+                        }
+                        if app.folder_gen == gen && checked == app.core.sink.snapshot_all()
+                            && (probed || !app.core.engine.downloads_paused())
+                        {
+                            app.update_folders(errors, true, cx);
                         }
                     });
                     if alive.is_err() {
@@ -300,6 +261,7 @@ impl FrameApp {
             search: cx.focus_handle(),
             library: cx.focus_handle(),
             screenshot: None,
+            deleting_screenshots: HashSet::new(),
             gallery: ScrollHandle::new(),
             selection: Selection::new(),
             statuses: Vec::new(),
@@ -340,8 +302,8 @@ impl FrameApp {
             report: report::State::new(cx.focus_handle()),
             live_view: live::View::new(cx.focus_handle()),
             menu: None,
-            picking_folder: false,
-            folder_pick_error: None,
+            picking_folder: None,
+            folder_pick_error: [None, None],
             folder_gen: 0,
             toast_task: None,
             _tasks: tasks,
@@ -355,13 +317,63 @@ impl FrameApp {
         app
     }
 
-    pub fn set_clips(&mut self, clips: Vec<Clip>) {
-        if let Some((path, _)) = &self.screenshot {
-            if !clips.iter().any(|clip| clip.location == *path) {
-                self.screenshot = None;
+    pub fn set_clips(&mut self, mut clips: Vec<Clip>) {
+        if let Some(view) = &self.screenshot {
+            if !clips.iter().any(|clip| clip.key == view.key && clip.location == view.path) {
+                if self.deleting_screenshots.contains(&view.key) {
+                    if let Some((i, old)) = self.clips.iter().enumerate().find(|(_, c)| c.key == view.key) {
+                        clips.insert(i.min(clips.len()), old.clone());
+                    }
+                } else {
+                    self.screenshot = None;
+                }
             }
         }
         self.clips = clips;
+    }
+
+    pub fn open_screenshot(&mut self, clip: &Clip, cx: &mut Context<Self>) {
+        self.screenshot = Some(ScreenshotView {
+            key: clip.key.clone(),
+            path: clip.location.clone(),
+            dims: image::image_dimensions(&clip.location).ok(),
+            cache: gpui::RetainAllImageCache::new(cx),
+        });
+        cx.notify();
+    }
+
+    pub fn close_screenshot(&mut self, cx: &mut Context<Self>) {
+        self.screenshot = None;
+        cx.notify();
+    }
+
+    pub fn screenshots(&self) -> Vec<&Clip> {
+        clips::shown(self, chrono::Local::now().date_naive())
+            .into_iter().filter(|clip| clip.kind == "screenshot").collect()
+    }
+
+    pub fn step_screenshot(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(view) = &self.screenshot else { return };
+        let shots = self.screenshots();
+        let Some(index) = shots.iter().position(|clip| clip.key == view.key) else { return };
+        if let Some(next) = index.checked_add_signed(delta).and_then(|i| shots.get(i)).copied().cloned() {
+            self.open_clip(&next, cx);
+        }
+    }
+
+    fn removed_clip(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.screenshot.as_ref().is_some_and(|view| view.key == key) {
+            let shots = self.screenshots();
+            if let Some(index) = shots.iter().position(|clip| clip.key == key) {
+                self.step_screenshot(if index + 1 < shots.len() { 1 } else { -1 }, cx);
+            }
+        }
+        self.clips.retain(|clip| clip.key != key);
+        if self.screenshot.as_ref().is_some_and(|view| view.key == key) {
+            self.close_screenshot(cx);
+        }
+        self.selection.picked.remove(key);
+        self.thumbs.remove(key);
     }
 
     fn refresh(&mut self) {
@@ -419,10 +431,6 @@ impl FrameApp {
                 }
             }
             Msg::Removed => self.refresh(),
-            Msg::DownloadsPaused => {
-                self.core.folder_error = self.core.engine.pause_reason();
-                self.sync_tray();
-            }
         }
         cx.notify();
     }
@@ -529,8 +537,7 @@ impl FrameApp {
         if clip.location.exists() {
             log::info!("opening {}", clip.location.display());
             if clip.kind == "screenshot" {
-                self.screenshot = Some((clip.location.clone(), gpui::RetainAllImageCache::new(cx)));
-                cx.notify();
+                self.open_screenshot(clip, cx);
             } else {
                 cx.open_with_system(&clip.location);
             }
@@ -562,198 +569,24 @@ impl FrameApp {
         if there.is_empty() {
             return;
         }
-        match clipboard::copy_files(&there) {
-            Ok(()) => {
-                let (what, them) = if there.len() == 1 { ("".to_string(), "it") } else { (format!(" {}", there.len()), "them") };
-                self.toast(format!("copied{what}, paste {them} anywhere"), cx);
-            }
-            Err(e) => self.toast(format!("couldn't copy: {e}"), cx),
-        }
+        let count = there.len();
+        cx.spawn(async move |this, cx| {
+            let ready = cx.background_executor().spawn(async move { clipboard::prepare(there) }).await;
+            let _ = this.update(cx, |app, cx| match ready.and_then(clipboard::write) {
+                Ok(()) => {
+                    let (what, them) = if count == 1 { ("".to_string(), "it") } else { (format!(" {count}"), "them") };
+                    app.toast(format!("copied{what}, paste {them} anywhere"), cx);
+                }
+                Err(e) => app.toast(format!("couldn't copy: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     /// clips whose files were deleted or moved out of the folder leave the
     /// library. the 2 s check drops them too, a click just got there first
     pub fn drop_gone(&mut self, cx: &mut Context<Self>) {
         self.set_clips(self.clips.iter().filter(|c| c.location.exists()).cloned().collect());
-        cx.notify();
-    }
-
-    pub fn open_folder(&mut self, cx: &mut Context<Self>) {
-        if self.demo {
-            return;
-        }
-        if !self.core.download_dir.is_dir() {
-            if self.core.custom_folder.is_none() {
-                if std::fs::create_dir_all(&self.core.download_dir).is_err() {
-                    self.toast("the save folder isn't available", cx);
-                    return;
-                }
-            } else {
-                self.toast("the save folder isn't available", cx);
-                return;
-            }
-        }
-        cx.open_with_system(&self.core.download_dir);
-    }
-
-    pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        if self.demo || self.picking_folder {
-            return;
-        }
-        self.picking_folder = true;
-        self.folder_pick_error = None;
-        cx.notify();
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("choose".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let choice = rx.await;
-            match choice {
-                Ok(Ok(Some(paths))) => {
-                    let Some(picked) = paths.into_iter().next() else {
-                        let _ = this.update(cx, |app, cx| {
-                            app.picking_folder = false;
-                            cx.notify();
-                        });
-                        return;
-                    };
-                    let check = picked.clone();
-                    let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, true) }).await;
-                    let _ = this.update(cx, |app, cx| {
-                        app.picking_folder = false;
-                        match valid {
-                            Ok(()) => app.apply_folder(picked, cx),
-                            Err(reason) => {
-                                app.folder_pick_error = Some(format!(
-                                    "can't save to {}: {reason}, pick another folder",
-                                    sidebar::short_path(&picked)
-                                ));
-                                cx.notify();
-                            }
-                        }
-                    });
-                }
-                Ok(Ok(None)) | Err(_) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.picking_folder = false;
-                        cx.notify();
-                    });
-                }
-                Ok(Err(e)) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.picking_folder = false;
-                        app.folder_pick_error = Some(format!("couldn't open the folder picker: {e}"));
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn apply_folder(&mut self, picked: PathBuf, cx: &mut Context<Self>) {
-        self.folder_gen = self.folder_gen.wrapping_add(1);
-        self.folder_pick_error = None;
-        let is_default = sync::same_folder(&picked, &self.core.default_dir);
-        let next_dir = if is_default { self.core.default_dir.clone() } else { picked };
-        let next_custom = (!is_default).then(|| next_dir.clone());
-        let changed = self.core.download_dir != next_dir || self.core.custom_folder != next_custom;
-        let was_paused = self.core.folder_error.is_some();
-        self.core.download_dir = next_dir.clone();
-        self.core.custom_folder = next_custom;
-        self.core.folder_error = None;
-        self.core.sink.set_root(next_dir.clone(), !is_default);
-        let saved = self.save_prefs(cx);
-        self.core.engine.resume_downloads();
-        self.core.engine.retry_now();
-        self.sync_tray();
-        if saved && (changed || was_paused) {
-            self.toast(format!("new files will save to {}", sidebar::short_path(&next_dir)), cx);
-        }
-        cx.notify();
-    }
-
-    pub fn reset_folder(&mut self, cx: &mut Context<Self>) {
-        if self.picking_folder {
-            return;
-        }
-        self.folder_pick_error = None;
-        let target = self.core.default_dir.clone();
-        if self.demo {
-            self.apply_folder(target, cx);
-            return;
-        }
-        let gen = self.folder_gen;
-        let check = target.clone();
-        cx.spawn(async move |this, cx| {
-            let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, true) }).await;
-            let _ = this.update(cx, |app, cx| {
-                if app.folder_gen != gen {
-                    return;
-                }
-                match valid {
-                    Ok(()) => app.apply_folder(target, cx),
-                    Err(reason) => {
-                        app.folder_pick_error = Some(format!(
-                            "can't save to {}: {reason}, pick another folder",
-                            sidebar::short_path(&target)
-                        ));
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn retry_folder(&mut self, cx: &mut Context<Self>) {
-        let dir = self.core.download_dir.clone();
-        let create = self.core.custom_folder.is_none();
-        if self.demo {
-            self.core.folder_error = None;
-            self.folder_pick_error = None;
-            self.toast("save folder is back, resuming downloads", cx);
-            cx.notify();
-            return;
-        }
-        let gen = self.folder_gen;
-        let check = dir.clone();
-        cx.spawn(async move |this, cx| {
-            let valid = cx.background_executor().spawn(async move { sync::prepare_folder(&check, create) }).await;
-            let _ = this.update(cx, |app, cx| {
-                if app.folder_gen != gen || app.core.download_dir != dir {
-                    return;
-                }
-                match valid {
-                    Ok(()) => {
-                        app.core.folder_error = None;
-                        app.folder_pick_error = None;
-                        app.core.engine.resume_downloads();
-                        app.core.engine.retry_now();
-                        app.refresh();
-                        app.request_thumbs(cx);
-                        app.sync_tray();
-                        app.toast("save folder is back, resuming downloads", cx);
-                        cx.notify();
-                    }
-                    Err(reason) => {
-                        app.core.folder_error = Some(reason.clone());
-                        app.core.engine.pause_downloads(Some(reason));
-                        app.sync_tray();
-                        app.toast("still can't reach that folder", cx);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn dismiss_folder_pick_error(&mut self, cx: &mut Context<Self>) {
-        self.folder_pick_error = None;
         cx.notify();
     }
 
@@ -764,7 +597,7 @@ impl FrameApp {
         let (key, path) = (clip.key.clone(), clip.location.clone());
         let bin = if cfg!(windows) { "the recycle bin" } else { "the trash" };
         if self.demo {
-            self.set_clips(self.clips.iter().filter(|c| c.key != key).cloned().collect());
+            self.removed_clip(&key, cx);
             self.toast(format!("moved it to {bin}"), cx);
             return;
         }
@@ -772,12 +605,16 @@ impl FrameApp {
             self.drop_gone(cx);
             return;
         }
+        if self.screenshot.as_ref().is_some_and(|view| view.key == key) && !self.deleting_screenshots.insert(key.clone()) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { trash::delete(&path).map_err(|e| e.to_string()) }).await;
             let _ = this.update(cx, |app, cx| {
+                app.deleting_screenshots.remove(&key);
                 match res {
                     Ok(()) => {
-                        app.set_clips(app.clips.iter().filter(|c| c.key != key).cloned().collect());
+                        app.removed_clip(&key, cx);
                         app.toast(format!("moved it to {bin}"), cx);
                     }
                     Err(e) => app.toast(format!("couldn't delete it: {e}"), cx),
@@ -877,6 +714,7 @@ impl FrameApp {
             notify: self.notify,
             stats: self.stats,
             folder: self.core.custom_folder.clone(),
+            screenshots_folder: self.core.custom_screenshots_folder.clone(),
         };
         if let Err(e) = prefs::save(&self.core.state_dir, &p) {
             self.toast(format!("couldn't save that: {e}"), cx);
@@ -906,26 +744,26 @@ impl FrameApp {
         cx.notify();
     }
 
-    /// keys that reach the library page itself: ctrl+f (cmd+f on a mac) goes
-    /// to the search box, ctrl+a picks every clip on screen, esc answers the
-    /// delete question, then lets the selection go, then clears the search
     pub fn library_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let shortcut = k.modifiers.control || k.modifiers.platform;
-        if shortcut && k.key == "f" {
-            self.focus_search(window, cx);
-        } else if shortcut && k.key == "a" && !self.search.is_focused(window) {
-            self.select_all(cx);
-        } else if k.key == "enter" && self.selection.asking {
-            self.delete_selected(cx);
-        } else if k.key == "escape" && self.selection.asking {
-            self.keep_selected(cx);
-        } else if k.key == "escape" && self.selecting() {
-            self.clear_selection(cx);
-        } else if k.key == "escape" && !self.query.is_empty() {
-            self.clear_search(cx);
-        } else {
-            return;
+        let switch_filter = !shortcut && !k.modifiers.alt;
+        match k.key.as_str() {
+            "f" if shortcut => self.focus_search(window, cx),
+            _ if self.search.is_focused(window) => return,
+            "1" if switch_filter => self.set_filter(Filter::All, cx),
+            "2" if switch_filter => self.set_filter(Filter::Clip, cx),
+            "3" if switch_filter => self.set_filter(Filter::Recording, cx),
+            "4" if switch_filter => self.set_filter(Filter::Screenshot, cx),
+            "a" if shortcut => self.select_all(cx),
+            "c" if shortcut && self.selecting() => self.copy_selected(cx),
+            "delete" | "backspace" if !self.selection.asking && self.selecting() => self.ask_delete_selected(cx),
+            "enter" if self.selection.asking => self.delete_selected(cx),
+            "escape" if self.selection.asking => self.keep_selected(cx),
+            "escape" if self.selecting() => self.clear_selection(cx),
+            "escape" if !self.query.is_empty() => self.clear_search(cx),
+            "escape" if self.filter != Filter::All => self.set_filter(Filter::All, cx),
+            _ => return,
         }
         cx.stop_propagation();
     }
@@ -1352,8 +1190,8 @@ pub fn narrow(window: &Window) -> bool {
 
 impl Render for FrameApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if let Some((path, cache)) = &self.screenshot {
-            clips::lightbox(self, path, cache, window, cx)
+        let body = if let Some(view) = &self.screenshot {
+            clips::lightbox(self, view, window, cx)
         } else if self.page == Page::Live && self.showing_fullscreen(window, cx) {
             live::fullscreen(self, window, cx)
         } else if self.page == Page::Pair {
@@ -1382,8 +1220,10 @@ impl Render for FrameApp {
             .text_size(px(14.))
             .child(body)
             .when_some(self.toast.clone(), |d, msg| {
+                let above_selection = self.page == Page::Clips && self.screenshot.is_none() && !self.selection.picked.is_empty();
+                let bottom = if above_selection { 88. } else { 24. };
                 d.child(
-                    div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
+                    div().absolute().bottom(px(bottom)).left_0().right_0().flex().justify_center().child(
                         div()
                             .max_w(px(520.))
                             .px(px(16.))

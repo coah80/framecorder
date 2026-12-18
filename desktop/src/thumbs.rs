@@ -45,6 +45,10 @@ pub fn have_ffmpeg() -> bool {
     ffmpeg().arg("-version").status().is_ok_and(|s| s.success())
 }
 
+pub fn is_png(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+}
+
 /// one frame a second in (the very first is often black), 480 wide
 pub fn make(src: &Path, dst: &Path) -> bool {
     if dst.exists() {
@@ -53,7 +57,7 @@ pub fn make(src: &Path, dst: &Path) -> bool {
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let png = dst.extension().is_some_and(|ext| ext == "png") || src.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    let png = is_png(dst) || is_png(src);
     let tmp = dst.with_extension(if png { "part.png" } else { "part.jpg" });
     let ok = if png {
         image::open(src).and_then(|image| image.thumbnail(480, 480).save(&tmp)).is_ok()

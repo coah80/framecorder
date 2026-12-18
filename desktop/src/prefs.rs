@@ -21,11 +21,13 @@ pub struct Prefs {
     pub stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots_folder: Option<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { background: true, grid: true, notify: true, stats: true, folder: None }
+        Self { background: true, grid: true, notify: true, stats: true, folder: None, screenshots_folder: None }
     }
 }
 
@@ -54,6 +56,7 @@ mod tests {
         std::fs::write(path(&dir), r#"{"background":false,"grid":false,"notify":true,"stats":false}"#).unwrap();
         let old = load(&dir);
         assert_eq!(old.folder, None);
+        assert_eq!(old.screenshots_folder, None);
         assert!(!old.background);
         assert!(!old.grid);
         assert!(!old.stats);
@@ -61,8 +64,13 @@ mod tests {
         save(&dir, &old).unwrap();
         let raw = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(!raw.contains("\"folder\""));
+        assert!(!raw.contains("screenshots_folder"));
 
-        let custom = Prefs { folder: Some(PathBuf::from("/mnt/games/framecorder")), ..old };
+        let custom = Prefs {
+            folder: Some(PathBuf::from("/mnt/games/framecorder")),
+            screenshots_folder: Some(PathBuf::from("/mnt/photos")),
+            ..old
+        };
         save(&dir, &custom).unwrap();
         assert_eq!(load(&dir), custom);
 

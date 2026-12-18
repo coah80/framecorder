@@ -279,6 +279,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         "video" | "locked" | "video-both" => Screen::Settings(Section::Video),
         "audio" | "audio-mics" | "audio-mic-gone" | "audio-mic-menu" => Screen::Settings(Section::Audio),
         "clips" => Screen::Settings(Section::Clips),
+        "shortcuts" => Screen::Settings(Section::Shortcuts),
         "files" | "files-menu" | "files-sd" | "files-gone" => Screen::Settings(Section::Files),
         "general" | "general-off" => Screen::Settings(Section::General),
         "sync" | "pair" | "sync-live" | "long-name" | "many" | "many-2" | "sync-off" => Screen::Settings(Section::Sync),

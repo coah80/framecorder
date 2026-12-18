@@ -120,9 +120,13 @@ encoded packets come out of mmapped buffers and go off to the session thread. th
 
 ### screenshots
 
+the tab lists both thumbstick bindings under **Settings → Shortcuts**. holding the left thumbstick saves a clip from the replay buffer. holding the right one takes a screenshot, even when the buffer is off. **Change in SteamVR** opens the controller bindings.
+
 a screenshot takes the next frame the shader produces, before video compression. with `--control` the recorder has one extra nv12 buffer. a worker holds the chosen buffer while it reads the visible rows, converts limited-range bt.709 to rgb and writes a png one row at a time. the other three buffers stay available to video. a paused recorder can run the shader once without queueing video or advancing the recording. the tab waits through the same fade as recording unless "Record this tab" is on.
 
 when nothing is capturing, the tab runs `--screenshot` in a separate process. it needs one buffer and skips the audio and video encoders. either way the writer renames `.png.part` to `.png` when it's done. the sync service watches the `screenshots` folder and includes its files in listings and events only for apps that send `X-Framecorder-Screenshots: 1`.
+
+the desktop sync client puts recordings in the video folder and clips in its `clips` subfolder. screenshots follow the video folder in `screenshots` unless the user picks a separate destination. the client stages each download beside its final file so the rename stays on one drive. it checks both destinations every two seconds and pauses downloads if either disappears. it never recreates a missing custom folder during sync.
 
 ## 7. audio
 

@@ -5,7 +5,7 @@ use gpui::{
     ObjectFit, SharedString, Stateful, Window,
 };
 
-use crate::app::{narrow, Filter, FrameApp, Thumb};
+use crate::app::{narrow, Filter, FolderKind, FrameApp, Thumb};
 use crate::sidebar::short_path;
 use crate::sync::Clip;
 use crate::theme::{self, a, c};
@@ -15,36 +15,88 @@ use framecorder_app_lib::core::engine::{State, Status};
 
 pub fn lightbox(
     app: &FrameApp,
-    path: &std::path::Path,
-    cache: &gpui::Entity<gpui::RetainAllImageCache>,
+    view: &crate::app::ScreenshotView,
     window: &mut Window,
     cx: &mut Context<FrameApp>,
 ) -> AnyElement {
     if !app.library.is_focused(window) {
         app.library.focus(window, cx);
     }
+    let Some(clip) = app.clips.iter().find(|c| c.key == view.key) else { return div().into_any_element() };
+    let shots = app.screenshots();
+    let index = shots.iter().position(|c| c.key == view.key);
+    let total = shots.len();
+    let pill = |value: String| {
+        data(value).text_size(px(13.)).text_color(c(theme::SUBTEXT1)).whitespace_nowrap()
+            .px(px(10.)).py(px(5.)).rounded_full().bg(a(theme::SURFACE1, 0.7))
+    };
+    let button = |glyph: &'static str, hint: &'static str, tint| {
+        div().id(glyph).size(px(40.)).flex_none().flex().items_center().justify_center()
+            .rounded_full().cursor_pointer().hover(|d| d.bg(a(tint, 0.14)))
+            .tooltip(move |_, cx| cx.new(|_| crate::sidebar::Tip(hint)).into())
+            .child(icon(glyph, 19., c(tint)))
+    };
+    let (copy, reveal, delete, path) = (clip.clone(), clip.clone(), clip.clone(), view.path.clone());
+    let bar = div().id("screenshot-actions")
+        .absolute().top_0().left_0().right_0()
+        .flex().items_center().justify_between().gap(px(8.))
+        .bg(a(theme::CRUST, 0.85)).px(px(18.)).py(px(12.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(div().flex().items_center().gap(px(8.)).flex_wrap().min_w_0()
+            .child(div().mr(px(6.)).font_weight(FontWeight::MEDIUM)
+                .child(format!("{} · {}", format::time(clip.created), format::day(clip.created))))
+            .when_some(view.dims, |d, (w, h)| d.child(pill(format!("{w}×{h}"))))
+            .child(pill(format::size(clip.size)))
+            .when_some(index.filter(|_| total > 1), |d, i| d.child(pill(format!("{} of {total}", i + 1)))))
+        .child(div().flex_none().flex().items_center().gap(px(4.))
+            .child(button("copy", "copy", theme::TEXT)
+                .on_click(cx.listener(move |app, _, _, cx| app.copy_clip(&copy, cx))))
+            .child(button("folder", "show in folder", theme::TEXT)
+                .on_click(cx.listener(move |app, _, _, cx| app.reveal_clip(&reveal, cx))))
+            .child(button("external", "open in system viewer", theme::TEXT)
+                .on_click(move |_, _, cx| cx.open_with_system(&path)))
+            .child(button("trash", "delete", theme::RED)
+                .on_click(cx.listener(move |app, _, _, cx| app.delete_clip(&delete, cx))))
+            .child(div().mx(px(6.)).w(px(1.)).h(px(22.)).bg(c(theme::SURFACE1)))
+            .child(button("x", "close", theme::TEXT)
+                .on_click(cx.listener(|app, _, _, cx| app.close_screenshot(cx)))));
+    let nav = |forward: bool, cx: &mut Context<FrameApp>| {
+        let (glyph, hint, delta) = if forward {
+            ("forward", "next screenshot", 1)
+        } else {
+            ("back", "previous screenshot", -1)
+        };
+        button(glyph, hint, theme::TEXT).absolute().bg(a(theme::CRUST, 0.85))
+            .when(forward, |d| d.right(px(16.))).when(!forward, |d| d.left(px(16.)))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.step_screenshot(delta, cx);
+            }))
+    };
+    let active = clip.clone();
     div()
         .id("screenshot-viewer")
         .track_focus(&app.library)
-        .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                app.screenshot = None;
-                cx.notify();
+        .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, _, cx| {
+            let k = &event.keystroke;
+            match k.key.as_str() {
+                "escape" => app.close_screenshot(cx),
+                "left" => app.step_screenshot(-1, cx),
+                "right" => app.step_screenshot(1, cx),
+                "c" if k.modifiers.control || k.modifiers.platform => app.copy_clip(&active, cx),
+                "delete" | "backspace" if !event.is_held => app.delete_clip(&active, cx),
+                _ => return,
             }
+            cx.stop_propagation();
         }))
-        .on_click(cx.listener(|app, _, _, cx| {
-            app.screenshot = None;
-            cx.notify();
-        }))
-        .size_full()
-        .relative()
-        .bg(c(theme::CRUST))
-        .child(img(path).image_cache(cache).size_full().object_fit(ObjectFit::Contain))
-        .child(
-            div().absolute().right(px(16.)).top(px(16.)).size(px(40.)).rounded_full()
-                .bg(a(theme::CRUST, 0.85)).cursor_pointer().flex().items_center().justify_center()
-                .child(icon("x", 18., c(theme::TEXT))),
-        )
+        .on_click(cx.listener(|app, _, _, cx| app.close_screenshot(cx)))
+        .size_full().relative().bg(c(theme::CRUST))
+        .child(div().absolute().inset_0().top(px(64.)).flex().items_center().justify_center()
+            .child(img(view.path.clone()).image_cache(&view.cache).size_full().object_fit(ObjectFit::Contain))
+            .when(index.is_some_and(|i| i > 0), |d| d.child(nav(false, cx)))
+            .when(index.is_some_and(|i| i + 1 < total), |d| d.child(nav(true, cx))))
+        .child(bar)
         .into_any_element()
 }
 
@@ -98,9 +150,9 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
                 .flex()
                 .flex_col()
                 .gap(px(26.))
-                .when_some(app.core.folder_error.clone(), |d, reason| {
-                    d.child(folder_problem(app, &reason, cx))
-                })
+                .children(FolderKind::ALL.into_iter()
+                    .filter(|kind| kind.error(&app.core).is_some())
+                    .map(|kind| folder_problem(app, kind, cx)))
                 .children(problems)
                 .children(days(app, &shown, selecting, narrow, today, cx)),
         )
@@ -267,29 +319,17 @@ fn layout_button(name: &'static str, on: bool, grid: bool, cx: &mut Context<Fram
         .child(icon(name, 16., c(fg)))
 }
 
-fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> AnyElement {
-    let custom = app.core.custom_folder.is_some();
+pub fn folder_problem(app: &FrameApp, kind: FolderKind, cx: &mut Context<FrameApp>) -> AnyElement {
+    let custom = kind.custom(&app.core);
+    let reason = kind.error(&app.core).unwrap_or_default();
     let tint = theme::RED;
-    let body = if custom {
-        "downloads are paused until this folder is available again, or pick another folder."
-    } else {
-        "downloads are paused until it's writable again, or pick another folder."
-    };
-    let choose = if app.picking_folder {
-        primary("fix-folder-pick", "choose folder").flex_none().h(px(40.)).opacity(0.45).cursor_default()
-    } else {
-        primary("fix-folder-pick", "choose folder")
-            .flex_none()
-            .h(px(40.))
-            .on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx)))
-    };
-    let use_default = if app.picking_folder {
-        outline("fix-folder-default", "use the default folder").h(px(40.)).opacity(0.45).cursor_default()
-    } else {
-        outline("fix-folder-default", "use the default folder")
-            .h(px(40.))
-            .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
-    };
+    let busy = app.picking_folder.is_some();
+    let choose = primary(("fix-folder-pick", kind as usize), "choose folder").flex_none().h(px(40.))
+        .when(busy, |d| d.opacity(0.45).cursor_default())
+        .when(!busy, |d| d.on_click(cx.listener(move |app, _, _, cx| app.choose_folder(kind, cx))));
+    let use_default = outline(("fix-folder-default", kind as usize), "use the default folder").h(px(40.))
+        .when(busy, |d| d.opacity(0.45).cursor_default())
+        .when(!busy, |d| d.on_click(cx.listener(move |app, _, _, cx| app.reset_folder(kind, cx))));
     div()
         .flex_none()
         .flex()
@@ -334,9 +374,9 @@ fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> A
                                         .font_weight(FontWeight::BOLD)
                                         .text_size(px(17.))
                                         .text_color(c(tint))
-                                        .child("save folder isn't available"),
+                                        .child(format!("{} folder isn't available", kind.name())),
                                 )
-                                .child(div().text_color(c(theme::SUBTEXT1)).child(body)),
+                                .child(div().text_color(c(theme::SUBTEXT1)).child("downloads are paused until both folders are available.")),
                         )
                         .child(
                             div()
@@ -345,7 +385,7 @@ fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> A
                                 .gap(px(6.))
                                 .min_w_0()
                                 .child(
-                                    data(short_path(&app.core.download_dir))
+                                    data(short_path(kind.path(&app.core)))
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(12.))
@@ -365,31 +405,38 @@ fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> A
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(choose)
+                                .when(app.page != crate::app::Page::Settings, |d| d.child(choose))
                                 .child(
-                                    outline("fix-folder-retry", "try again")
+                                    outline(("fix-folder-retry", kind as usize), "try again")
                                         .h(px(40.))
-                                        .on_click(cx.listener(|app, _, _, cx| app.retry_folder(cx))),
+                                        .on_click(cx.listener(move |app, _, _, cx| app.retry_folder(kind, cx))),
                                 )
                                 .when(custom, |d| d.child(use_default)),
                         ),
                 ),
         )
-        .when_some(app.folder_pick_error.clone(), |d, err| {
+        .child(folder_pick_error(app, kind, cx))
+        .into_any_element()
+}
+
+pub fn folder_pick_error(app: &FrameApp, kind: FolderKind, cx: &mut Context<FrameApp>) -> Div {
+    div()
+        .when_some(app.folder_pick_error[kind as usize].clone(), |d, err| {
             d.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .px(px(20.))
+                    .px(px(16.))
                     .py(px(10.))
+                    .bg(a(theme::RED, 0.05))
                     .border_t_1()
-                    .border_color(a(tint, 0.22))
-                    .child(icon("info", 15., c(tint)))
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(tint)).child(err))
+                    .border_color(a(theme::RED, 0.22))
+                    .child(icon("info", 15., c(theme::RED)))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(theme::RED)).child(err))
                     .child(
                         div()
-                            .id("dismiss-clips-folder-error")
+                            .id(("dismiss-folder-error", kind as usize))
                             .size(px(22.))
                             .flex_none()
                             .flex()
@@ -397,13 +444,12 @@ fn folder_problem(app: &FrameApp, reason: &str, cx: &mut Context<FrameApp>) -> A
                             .justify_center()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(a(tint, 0.14)))
-                            .on_click(cx.listener(|app, _, _, cx| app.dismiss_folder_pick_error(cx)))
-                            .child(icon("x", 12., c(tint))),
+                            .hover(|s| s.bg(a(theme::RED, 0.14)))
+                            .on_click(cx.listener(move |app, _, _, cx| app.dismiss_folder_pick_error(kind, cx)))
+                            .child(icon("x", 12., c(theme::RED))),
                     ),
             )
         })
-        .into_any_element()
 }
 
 /// a frame that can't sync gets a whole panel saying why, and what to do
@@ -530,7 +576,10 @@ fn days(
 ) -> Vec<AnyElement> {
     // a search shows what it found and nothing else, the download included
     let query = app.query.trim();
-    let incoming = app.progress.is_some() && query.is_empty();
+    let incoming = query.is_empty() && app.progress.as_ref().is_some_and(|p| {
+        let png = crate::thumbs::is_png(std::path::Path::new(&p.name));
+        app.filter == Filter::All || (app.filter == Filter::Screenshot) == png
+    });
     if shown.is_empty() && !incoming {
         let text = if app.clips.is_empty() {
             "no files".to_string()
@@ -561,11 +610,13 @@ fn days(
             .border_color(theme::card_line())
             .text_color(c(theme::SUBTEXT0))
             .child(text)
-            .when(!query.is_empty(), |d| {
-                d.child(
+            .child(div().flex().gap(px(10.))
+                .when(!query.is_empty(), |d| d.child(
                     outline("clear-search", "clear search").on_click(cx.listener(|app, _, _, cx| app.clear_search(cx))),
-                )
-            })
+                ))
+                .when(app.filter != Filter::All, |d| d.child(
+                    outline("show-all", "show all").on_click(cx.listener(|app, _, _, cx| app.set_filter(Filter::All, cx))),
+                )))
             .into_any_element()];
     }
 
@@ -766,11 +817,12 @@ fn incoming_row(app: &FrameApp) -> AnyElement {
 }
 
 fn thumb(app: &FrameApp, clip: &Clip, index: usize) -> Div {
-    let tone = theme::TONES[index % theme::TONES.len()];
+    let tone = if clip.kind == "screenshot" { theme::MANTLE } else { theme::TONES[index % theme::TONES.len()] };
     let base = div().relative().overflow_hidden().bg(c(tone)).flex().items_center().justify_center();
     match app.thumbs.get(&clip.key) {
         Some(Thumb::Ready(path)) => {
-            base.child(img(path.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
+            let fit = if clip.kind == "screenshot" { ObjectFit::Contain } else { ObjectFit::Cover };
+            base.child(img(path.clone()).absolute().inset_0().size_full().object_fit(fit))
         }
         _ if clip.kind == "screenshot" => base,
         _ => base.child(icon("play", 22., a(theme::TEXT, 0.35))),

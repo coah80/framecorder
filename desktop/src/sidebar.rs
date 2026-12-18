@@ -1,6 +1,6 @@
 use gpui::{canvas, div, fill, prelude::*, px, relative, AnyElement, ContentMask, Context, FontWeight, Window};
 
-use crate::app::{status_color, status_text, DesktopUpdate, FrameApp, Page};
+use crate::app::{status_color, status_text, DesktopUpdate, Filter, FolderKind, FrameApp, Page};
 use crate::theme::{self, a, c};
 use crate::widgets::{data, dot, icon, spinner, wordmark};
 use framecorder_app_lib::core::engine::State;
@@ -217,7 +217,7 @@ pub fn short_path(p: &std::path::Path) -> String {
 
 pub const DISCORD: &str = "https://discord.coah80.com/?from=desktop";
 
-struct Tip(&'static str);
+pub struct Tip(pub &'static str);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -235,6 +235,11 @@ impl Render for Tip {
 }
 
 fn actions(app: &FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElement {
+    let (folder, hint) = if app.page == Page::Clips && app.filter == Filter::Screenshot {
+        (FolderKind::Screenshots, "open the screenshots folder")
+    } else {
+        (FolderKind::Videos, "open the save folder")
+    };
     let button = |id: &'static str, glyph: &'static str, says: &'static str, on: bool| {
         div()
             .id(id)
@@ -253,7 +258,7 @@ fn actions(app: &FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElement {
     div()
         .flex()
         .gap(px(6.))
-        .child(button("open-folder", "folder", "open the save folder", false).on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
+        .child(button("open-folder", "folder", hint, false).on_click(cx.listener(move |app, _, _, cx| app.open_folder(folder, cx))))
         .child(button("join-discord", "discord", "join the discord", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(DISCORD))))
         .child(button("report-issue", "bug", "report an issue", app.page == Page::Report).on_click(cx.listener(|app, _, _, cx| app.open_report(cx))))
 }

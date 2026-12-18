@@ -57,6 +57,7 @@ pub enum Section {
     Video,
     Audio,
     Clips,
+    Shortcuts,
     Files,
     Sync,
     General,
@@ -331,7 +332,7 @@ fn footer(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) {
         Screen::Settings(s) => Some(s),
         _ => None,
     };
-    let locked_here = m.locked() && section.is_some_and(|s| s != Section::Sync);
+    let locked_here = m.locked() && section.is_some_and(|s| !matches!(s, Section::Sync | Section::Shortcuts));
     let failed = match m.sync.update {
         Update::Failed(why) => Some(update_failed(why.as_deref())),
         _ => None,

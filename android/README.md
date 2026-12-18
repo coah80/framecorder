@@ -31,7 +31,9 @@ running on it.** Anything saved meanwhile waits on the Frame and catches up.
   and hands finished files to MediaStore. Videos go to `Movies/framecorder`,
   clips in `clips/`, and PNGs to `Pictures/framecorder`. A foreground service (`dataSync`) keeps it going with the app
   closed, with a partial wake lock only while a download runs.
-- **Library**: tap a video to play it or a screenshot to view it full screen. Square
+- **Library** lets you play a video or open a screenshot and see its dimensions.
+  Tap the image for full screen. Pinch or double-tap to zoom, then drag to pan.
+  Tap the close button or tap once at the original size to return. Square
   thumbnails the phone makes itself, packed tight in rounded blocks by day,
   with the length on videos and a red dot for recordings. There are
   filters for clips, recordings and screenshots, plus search, the current

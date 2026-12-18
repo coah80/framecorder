@@ -29,6 +29,7 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, m: &Model, section: Section, hits: &m
         Section::Video => video(c, f, m, inner, hits),
         Section::Audio => audio(c, f, m, inner, hits),
         Section::Clips => clips(c, f, m, inner, hits),
+        Section::Shortcuts => shortcuts(c, f, m, inner, hits),
         Section::Files => files(c, f, m, inner, hits),
         Section::General => general(c, f, m, inner, hits),
         Section::Sync => unreachable!(),
@@ -36,7 +37,11 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, m: &Model, section: Section, hits: &m
 }
 
 fn pills(c: &mut Canvas, f: &mut Fonts, m: &Model, current: Section, hits: &mut Vec<Hit>) {
-    let sections = [(Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Clips, "Clips"), (Section::Files, "Files"), (Section::Sync, "Sync"), (Section::General, "General")];
+    let sections = [
+        (Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Clips, "Clips"),
+        (Section::Shortcuts, "Shortcuts"), (Section::Files, "Files"), (Section::Sync, "Sync"),
+        (Section::General, "General"),
+    ];
     let mut x = PAD;
     for (section, name) in sections {
         let w = f.measure(Face::BodyMedium, 18.0, name) + 52.0;
@@ -238,18 +243,37 @@ fn general(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec
 fn clips(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
     let s = m.settings;
     let locked = m.locked();
-    toggle_row(c, f, m, hits, Rect::new(inner.x, inner.y + 22.0, inner.w, 92.0), "Clips", Action::Clips, s.clips, locked);
+    let note = "Keep a replay buffer so you can save what just happened.";
+    let row = Rect::new(inner.x, inner.y + 22.0, inner.w, 92.0);
+    toggle_row_noted(c, f, m, hits, row, "Clips", note, Action::Clips, s.clips, locked);
 
     let lengths: Vec<(String, Action, bool)> = CLIP_LENGTHS.iter().map(|&n| (length(n), Action::ClipLength(n), s.clip_secs == n)).collect();
     let options: Vec<(&str, Action, bool)> = lengths.iter().map(|(t, a, on)| (t.as_str(), *a, *on)).collect();
     let r = Rect::new(inner.x, inner.y + 22.0 + 108.0, inner.w, ROW_H);
     choice(c, f, m, hits, r, "Length", "", &options, locked || !s.clips);
+}
 
-    let y = r.y + ROW_H + 32.0;
-    label(c, f, inner.x, y, "DEFAULT BUTTONS");
-    c.text(f, Face::BodyMedium, 17.0, inner.x, y + 34.0, "Clip: hold the left thumbstick", TEXT, 1.0);
-    c.text(f, Face::BodyMedium, 17.0, inner.x, y + 65.0, "Screenshot: hold the right thumbstick", TEXT, 1.0);
+fn shortcuts(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
+    label(c, f, inner.x, inner.y + 40.0, "DEFAULT BUTTONS");
+    let [clip, shot, bindings] = rows(c, Rect { y: inner.y + 50.0, ..inner });
+    let clip_note = if m.settings.clips {
+        format!("Saves the last {} from the Clips buffer.", length(m.settings.clip_secs))
+    } else {
+        "Saves the last part of the Clips buffer. Turn Clips on first.".to_string()
+    };
+    for (row, name, shortcut, note) in [
+        (clip, "Save clip", "Hold the left thumbstick", clip_note.as_str()),
+        (shot, "Screenshot", "Hold the right thumbstick", "Works anytime, even with Clips off or while recording."),
+    ] {
+        c.text(f, Face::BodyMedium, 21.0, row.x, row.y + 49.0, name, TEXT, 1.0);
+        c.text(f, Face::Body, 17.0, row.x, row.y + 78.0, note, SUBTEXT0, 1.0);
+        let w = f.measure(Face::BodyMedium, 20.0, shortcut);
+        c.text(f, Face::BodyMedium, 20.0, row.x + row.w - w, row.y + 62.0, shortcut, MAUVE, 1.0);
+    }
+    let y = bindings.y + 57.0;
+    let note = "In SteamVR you can assign either shortcut to any button or combination of buttons.";
+    c.text(f, Face::Body, 17.0, inner.x, y + 6.0, note, SUBTEXT0, 1.0);
     let change = "Change in SteamVR";
     let w = f.measure(Face::BodyMedium, 18.0, change) + 52.0;
-    button(c, f, m, hits, Rect::new(inner.x + inner.w - w, y - 8.0, w, 52.0), change, Action::Bindings, false);
+    button(c, f, m, hits, Rect::new(inner.x + inner.w - w, y - 26.0, w, 52.0), change, Action::Bindings, false);
 }

@@ -5,6 +5,7 @@ package com.framecorder.app.ui.player
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -32,6 +33,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,9 +81,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
@@ -250,12 +256,17 @@ fun PlayerScreen(hub: SyncHub, key: String, among: List<String>, onPage: (String
             ) { page ->
                 val c = pages[page]
                 val current = c.key == clip.key
-                if (c.kind == "screenshot") {
+                val isImage = c.kind == "screenshot"
+                LaunchedEffect(c.location) {
+                    if (c.key !in infos) {
+                        val uri = Uri.parse(c.location)
+                        val info = if (isImage) probeImage(context, uri) else probe(context, uri)
+                        info?.let { infos[c.key] = it }
+                    }
+                }
+                if (isImage) {
                     Screenshot(c, hub, current)
                     return@HorizontalPager
-                }
-                LaunchedEffect(c.location) {
-                    if (c.key !in infos) probe(context, Uri.parse(c.location))?.let { infos[c.key] = it }
                 }
                 // as big as fits and centered, in whatever room the controls leave; the thumbnail has the shape until the file's been read
                 val guess = remember(c.location) { hub.gallery.cachedThumbnail(c.location)?.let { it.width.toFloat() / it.height } }
@@ -475,7 +486,57 @@ private fun Screenshot(clip: Clip, hub: SyncHub, current: Boolean) {
     )
     if (fullscreen && current) {
         Dialog(onDismissRequest = { fullscreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Image(bitmap, clip.name, Modifier.fillMaxSize().background(Color.Black).clickable(onClickLabel = "close") { fullscreen = false })
+            FullscreenImage(bitmap, clip.name) { fullscreen = false }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenImage(bitmap: ImageBitmap, name: String, close: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
+        val center = Offset(width, height) / 2f
+        val fit = minOf(width / bitmap.width, height / bitmap.height)
+        var scale by remember(bitmap, width, height) { mutableStateOf(1f) }
+        var offset by remember(bitmap, width, height) { mutableStateOf(Offset.Zero) }
+
+        fun transform(focus: Offset, pan: Offset, next: Float) {
+            val anchor = focus - center
+            val moved = anchor + (offset - anchor) * (next / scale) + pan
+            val x = ((bitmap.width * fit * next - width) / 2f).coerceAtLeast(0f)
+            val y = ((bitmap.height * fit * next - height) / 2f).coerceAtLeast(0f)
+            offset = if (next == 1f) Offset.Zero else Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y))
+            scale = next
+        }
+
+        Image(
+            bitmap, name,
+            Modifier.fillMaxSize()
+                .pointerInput(bitmap, width, height) {
+                    detectTransformGestures { focus, pan, zoom, _ ->
+                        transform(focus, pan, (scale * zoom).coerceIn(1f, 5f))
+                    }
+                }
+                .pointerInput(bitmap, width, height) {
+                    detectTapGestures(
+                        onDoubleTap = { transform(it, Offset.Zero, if (scale == 1f) 2.5f else 1f) },
+                        onTap = { if (scale == 1f) close() },
+                    )
+                }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+        )
+        IconButton(
+            onClick = close,
+            modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp)
+                .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+        ) {
+            Icon(FcIcons.Close, contentDescription = "close", tint = Color.White)
         }
     }
 }
@@ -495,10 +556,11 @@ private fun Details(clip: Clip, info: VideoInfo?, from: String?) {
         }
         val chips = buildList {
             info?.let {
-                add("${it.width}×${it.height}")
+                val sizeLabel = "${it.width}×${it.height}"
+                add(sizeLabel)
                 it.fps?.let { f -> add("$f fps") }
                 it.codec?.let(::add)
-                add(it.shape)
+                if (it.shape != sizeLabel) add(it.shape)
             }
             add(size(clip.size))
         }
@@ -519,6 +581,15 @@ private fun Details(clip: Clip, info: VideoInfo?, from: String?) {
             }
         }
     }
+}
+
+private suspend fun probeImage(context: Context, uri: Uri): VideoInfo? = withContext(Dispatchers.IO) {
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val codec = bounds.outMimeType?.substringAfter('/')?.lowercase()?.takeIf { it.isNotBlank() }
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) VideoInfo(bounds.outWidth, bounds.outHeight, null, codec) else null
+    }.getOrNull()
 }
 
 private suspend fun probe(context: Context, uri: Uri): VideoInfo? = withContext(Dispatchers.IO) {

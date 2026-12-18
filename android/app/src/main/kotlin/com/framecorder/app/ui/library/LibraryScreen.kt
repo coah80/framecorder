@@ -169,7 +169,7 @@ fun LibraryScreen(
     }
 
     val here = clips.filter { it.key !in missing }
-    val words = query.trim().lowercase()
+    val words = remember(query) { query.lowercase().split(Regex("\\s+")).filter(String::isNotEmpty) }
     val shown = here.filter {
         val kind = when (filter) {
             Filter.All -> true
@@ -177,7 +177,15 @@ fun LibraryScreen(
             Filter.Recordings -> it.kind == "recording"
             Filter.Screenshots -> it.kind == "screenshot"
         }
-        kind && (words.isEmpty() || words in "${time(it.created)} ${day(it.created)} ${it.kind} ${it.name}".lowercase())
+        if (!kind || words.isEmpty()) return@filter kind
+        val media = when (it.kind) {
+            "clip" -> "clip clips video"
+            "recording" -> "recording recordings video"
+            "screenshot" -> "screenshot screenshots photo image"
+            else -> it.kind
+        }
+        val text = "${time(it.created)} ${day(it.created)} $media ${it.name}".lowercase()
+        words.all { word -> word in text }
     }
     val byDay = remember(shown) { shown.sortedByDescending { it.created }.groupBy { dayKey(it.created) }.toList() }
     val order = remember(byDay) { byDay.flatMap { (_, list) -> list.map { it.key } } }
@@ -360,17 +368,32 @@ fun LibraryScreen(
                 }
                 if (shown.isEmpty() && here.isNotEmpty()) {
                     full("none") {
-                        Text(
-                            when {
-                                words.isNotEmpty() -> "nothing matches \"$query\"."
-                                filter == Filter.Clips -> "no clips"
-                                filter == Filter.Screenshots -> "no screenshots"
-                                else -> "no recordings"
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.animateItem().fadeThrough({ swap.value }, 0).padding(horizontal = 8.dp, vertical = 24.dp),
-                        )
+                        Column(
+                            Modifier.animateItem().fadeThrough({ swap.value }, 0).padding(horizontal = 8.dp, vertical = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                when {
+                                    words.isNotEmpty() -> "nothing matches \"$query\"."
+                                    filter == Filter.Clips -> "no clips"
+                                    filter == Filter.Screenshots -> "no screenshots"
+                                    else -> "no recordings"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (query.isNotEmpty()) {
+                                    Button(onClick = {
+                                        query = ""
+                                        clear()
+                                    }) { Text("clear search") }
+                                }
+                                if (filter != Filter.All) {
+                                    Button(onClick = { pick(Filter.All) }) { Text("show all") }
+                                }
+                            }
+                        }
                     }
                 }
                 days(

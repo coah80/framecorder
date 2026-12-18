@@ -55,7 +55,7 @@ clips are on by default (the switch is under the record button, the length is in
 
 framecorder keeps that much of the last few seconds in temporary segments on disk, with their locations in ram. it falls back to ram if it can't write the segments. then any of these saves it to `clips` in your recordings folder (`~/Videos/framecorder/clips` unless you picked a card or drive):
 
-- hold the left thumbstick down (to rebind it, "change in steamvr" under clips in settings)
+- hold the left thumbstick down. to rebind it, go to **Settings → Shortcuts → Change in SteamVR**
 - the clip button in the tab
 
 it's always on, no recording needed. a little note floats up in front of you and the controller buzzes when it's saved. the buffer is just the already encoded video, nothing gets re-encoded.
@@ -66,17 +66,21 @@ on the command line: `framecorder --replay 30 --control`, then type `clip` (or `
 
 ## screenshots
 
-press and hold the right thumbstick, or hit **Screenshot** in the tab or a paired app. to pick another button, open settings, clips, **Change in SteamVR**. screenshots work even with clips off and during a recording.
+press and hold the right thumbstick, or hit **Screenshot** in the tab or a paired app. to pick another button or combination of buttons, go to **Settings → Shortcuts → Change in SteamVR**. screenshots work even with clips off and during a recording.
 
 by default, if the framecorder tab is open, close it to take the shot. framecorder waits for the tab to fade out. turn on **Record this tab** under settings, general to include it and take the shot right away.
 
-each shot uses your video view and resolution and saves a png in `screenshots` inside your recordings folder. open **screenshots** in the app's library to see them. on android they're also in `Pictures/framecorder`.
+each shot uses your video view and resolution. the frame saves a png in `screenshots` inside your recordings folder. open **screenshots** in the app's library to see them.
+
+on a computer, screenshots go in `screenshots` inside your video folder by default. choose a separate folder in **settings** or use **reset** to follow the video folder again. existing files stay where they are. if either folder goes missing, downloads pause until both are available.
+
+click a screenshot to open it. use the arrow keys to browse and ctrl+c (cmd+c on a mac) to copy the image or file. you can take a screenshot from the tray menu too. on android, screenshots go to `Pictures/framecorder`. tap one to open it, then tap the picture for full screen. pinch or double-tap to zoom.
 
 from the command line, run `framecorder --screenshot shot.png` with your usual video options, or send `screenshot shot.png` to a recorder running with `--control`.
 
 ## sync to your phone or computer
 
-`framecorder-sync` runs on the headset and hands finished clips, recordings and screenshots to the framecorder app (windows, macos, linux, android) over wi-fi, as soon as they're saved. pair from the tab: settings, sync, "pair a device" shows a qr code and a code to type. it only syncs while the frame is on, on the same wi-fi, with framecorder running. it runs whenever the frame is on, even before steamvr starts, so the apps can find it. to turn it off: settings, general, "sync". updates leave it off, and the tab doesn't start it until you turn it back on. transfers go full speed, sending a file doesn't touch the gpu or the encoder. if you stream pc vr over the same wi-fi and it stutters during a sync, set `game_rate_mb` in `~/.config/framecorder/sync/settings.json` (8 is a good start). the desktop app's in `desktop/` (you can pick where it saves videos in settings), the android app in `android/`, the service in `sync/`, each with its own readme.
+`framecorder-sync` runs on the headset and hands finished clips, recordings and screenshots to the framecorder app (windows, macos, linux, android) over wi-fi, as soon as they're saved. pair from the tab: settings, sync, "pair a device" shows a qr code and a code to type. it only syncs while the frame is on, on the same wi-fi, with framecorder running. it runs whenever the frame is on, even before steamvr starts, so the apps can find it. to turn it off: settings, general, "sync". updates leave it off, and the tab doesn't start it until you turn it back on. transfers go full speed, sending a file doesn't touch the gpu or the encoder. if you stream pc vr over the same wi-fi and it stutters during a sync, set `game_rate_mb` in `~/.config/framecorder/sync/settings.json` (8 is a good start). the desktop app's in `desktop/` (you can pick where it saves videos and screenshots in settings), the android app in `android/`, the service in `sync/`, each with its own readme.
 
 on the old 0.1.x desktop app? it can't update itself, so download the new app once from [the site](https://framecorder.coah80.com/) and open or install it. your pairings and settings carry over, and the new app closes the old one for you.
 

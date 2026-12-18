@@ -21,6 +21,8 @@ use crate::sync::Clip;
 pub const SCREENS: &[&str] = &[
     "clips",
     "screenshots",
+    "lightbox",
+    "screenshots-empty",
     "list",
     "clips-selecting",
     "list-selecting",
@@ -28,6 +30,7 @@ pub const SCREENS: &[&str] = &[
     "unreachable",
     "pair",
     "settings",
+    "settings-screenshots",
     "settings-folder",
     "settings-folder-missing",
     "settings-folder-error",
@@ -220,24 +223,57 @@ fn seed_report(app: &mut FrameApp, phase: Phase) {
     app.report.phase = phase;
 }
 
-pub fn seed(app: &mut FrameApp, screen: &str) {
+pub fn seed(app: &mut FrameApp, screen: &str, cx: &mut gpui::Context<FrameApp>) {
     app.clips = clips();
-    let png = include_bytes!("../../site/img/tab-home.png");
-    let created = app.clips[0].created + 60;
-    let name = crate::format::local(created).format("%Y-%m-%d_%H-%M-%S.png").to_string();
-    app.clips.insert(0, Clip {
-        key: "demo/screenshot".into(),
-        host: "demo".into(),
-        kind: "screenshot".into(),
-        size: png.len() as u64,
-        created,
-        duration_s: None,
-        synced_at: created + 180,
-        location: place("screenshots", png, &name),
-        name,
-    });
-    if screen == "screenshots" {
+    let images: [&[u8]; 2] = [
+        include_bytes!("../../site/img/tab-home.png"),
+        include_bytes!("../../assets/framecorder-banner.png"),
+    ];
+    for (i, png) in images.into_iter().enumerate() {
+        let created = app.clips[0].created + 60;
+        let name = crate::format::local(created).format("%Y-%m-%d_%H-%M-%S.png").to_string();
+        app.clips.insert(0, Clip {
+            key: format!("demo/screenshot-{i}"),
+            host: "demo".into(),
+            kind: "screenshot".into(),
+            size: png.len() as u64,
+            created,
+            duration_s: None,
+            synced_at: created + 180,
+            location: place("clips/screenshots", png, &name),
+            name,
+        });
+    }
+    if matches!(screen, "screenshots" | "lightbox" | "screenshots-empty") {
         app.filter = Filter::Screenshot;
+        if screen == "lightbox" {
+            app.open_screenshot(&app.clips[0].clone(), cx);
+        } else if screen == "screenshots-empty" {
+            app.query = "yesterday".into();
+        }
+    }
+    if screen.starts_with("settings") || screen == "folder-missing" {
+        if screen != "folder-missing" {
+            app.page = Page::Settings;
+        }
+        if let Ok(default) = crate::sync::default_download_dir() {
+            app.core.default_dir = default;
+        }
+        match screen {
+            "settings-folder" => app.core.custom_folder = Some("/mnt/games/framecorder".into()),
+            "settings-screenshots" => app.core.custom_screenshots_folder = Some("/mnt/photos/framecorder".into()),
+            "settings-folder-missing" | "folder-missing" => {
+                app.core.custom_folder = Some("/mnt/usb/framecorder".into());
+                app.core.folder_error = Some("folder not found".into());
+            }
+            "settings-folder-error" => {
+                app.folder_pick_error[crate::app::FolderKind::Videos as usize] =
+                    Some("can't save to /mnt/readonly/clips: permission denied, pick another folder".into());
+            }
+            _ => {}
+        }
+        let core = &mut app.core;
+        core.set_folders(core.custom_folder.clone(), core.custom_screenshots_folder.clone());
     }
     app.statuses = vec![status(State::Connected, false)];
     if screen.starts_with("frame") {
@@ -296,38 +332,6 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
             ];
             app.pairing.selected = Some("a".into());
             app.pairing.code = "481".into();
-        }
-        "settings" => {
-            app.page = Page::Settings;
-            if let Ok(default) = crate::sync::default_download_dir() {
-                app.core.download_dir = default;
-            }
-        }
-        "settings-folder" => {
-            app.page = Page::Settings;
-            let custom = PathBuf::from("/mnt/games/framecorder");
-            app.core.download_dir = custom.clone();
-            app.core.custom_folder = Some(custom);
-        }
-        "settings-folder-missing" => {
-            app.page = Page::Settings;
-            let custom = PathBuf::from("/mnt/usb/framecorder");
-            app.core.download_dir = custom.clone();
-            app.core.custom_folder = Some(custom);
-            app.core.folder_error = Some("folder not found".into());
-        }
-        "settings-folder-error" => {
-            app.page = Page::Settings;
-            if let Ok(default) = crate::sync::default_download_dir() {
-                app.core.download_dir = default;
-            }
-            app.folder_pick_error = Some("can't save to /mnt/readonly/clips: permission denied, pick another folder".into());
-        }
-        "folder-missing" => {
-            let custom = PathBuf::from("/mnt/usb/framecorder");
-            app.core.download_dir = custom.clone();
-            app.core.custom_folder = Some(custom);
-            app.core.folder_error = Some("folder not found".into());
         }
         "frame-recording" => {
             let rec = Remote { recording: true, running: true, elapsed_ms: 222_000, clip_ready: false, ..remote() };
