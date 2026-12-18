@@ -91,10 +91,15 @@ pub struct Recorder {
     quitting: Option<Instant>,
 }
 
+pub struct KeybindRelease {
+    pub armed_at: Instant,
+    pub released_at: Option<Instant>,
+}
+
 pub enum Screenshot {
-    Waiting,
-    Saving,
-    Standalone(StillCapture),
+    Waiting(Option<KeybindRelease>),
+    Saving { buzz: bool },
+    Standalone { job: StillCapture, buzz: bool },
 }
 
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -140,11 +145,26 @@ impl Drop for StillCapture {
 }
 
 impl Screenshot {
-    pub fn standalone(settings: &Settings, panel: bool, path: PathBuf) -> Result<Self> {
+    pub fn waiting(from_keybind: bool) -> Self {
+        Self::Waiting(from_keybind.then(|| KeybindRelease {
+            armed_at: Instant::now(),
+            released_at: None,
+        }))
+    }
+
+    pub fn standalone(settings: &Settings, panel: bool, path: PathBuf, buzz: bool) -> Result<Self> {
         let exe = std::env::current_exe()?.with_file_name("framecorder");
         let mut command = Command::new(exe);
         command.args(settings.recorder_args(panel)).arg("--screenshot").arg(path);
-        StillCapture::spawn(&mut command).map(Self::Standalone)
+        StillCapture::spawn(&mut command).map(|job| Self::Standalone { job, buzz })
+    }
+
+    pub fn saving(&self) -> bool {
+        matches!(self, Self::Saving { .. })
+    }
+
+    pub fn buzz_on_save(&self) -> bool {
+        matches!(self, Self::Saving { buzz: true } | Self::Standalone { buzz: true, .. })
     }
 }
 
@@ -457,8 +477,8 @@ mod tests {
             if timeout {
                 job.started -= SCREENSHOT_TIMEOUT;
             }
-            app.screenshot = Some(Screenshot::Standalone(job));
-            app.check_screenshot();
+            app.screenshot = Some(Screenshot::Standalone { job, buzz: true });
+            app.check_screenshot(false);
             if timeout {
                 assert!(app.screenshot.is_none());
                 assert_eq!(app.note, Some(("Screenshot timed out".into(), false)));
@@ -479,15 +499,15 @@ mod tests {
         app.recorder = Some(recorder);
         app.toggle_recording();
         app.auto_pause(true);
-        app.request_screenshot();
-        app.check_screenshot();
-        assert!(matches!(app.screenshot, Some(Screenshot::Waiting)));
+        app.request_screenshot(false);
+        app.check_screenshot(false);
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting(_))));
         app.auto_pause(false);
-        app.check_screenshot();
-        assert!(matches!(app.screenshot, Some(Screenshot::Waiting)));
+        app.check_screenshot(false);
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting(_))));
         app.tab_hidden_at = Some(Instant::now() - super::super::RESUME_DELAY);
         app.auto_pause(false);
-        app.check_screenshot();
+        app.check_screenshot(false);
         events.send(parse_event("saved screenshot 512 0 /tmp/a b.png").unwrap()).unwrap();
         app.check_recorder();
         assert_eq!(app.buzz, Some(Kind::Screenshot));
@@ -498,6 +518,71 @@ mod tests {
         let output = String::from_utf8(recorder.child.wait_with_output().unwrap().stdout).unwrap();
         assert!(output.contains("\npause\nresume\nscreenshot "));
         assert!(output.contains("/screenshots/") && output.ends_with(".png\n"));
+    }
+
+    #[test]
+    fn screenshot_hides_active_toast_and_waits_before_capturing() {
+        let settings = Settings { onboarded: true, clips: false, record_tab: true, ..Settings::default() };
+        let mut app = super::super::App::new(settings.clone(), true, false);
+        let (recorder, _events) = test_recorder(&settings);
+        app.recorder = Some(recorder);
+        app.toast_until = Some(Instant::now() + super::super::TOAST_FOR);
+        app.request_screenshot(false);
+        assert!(app.toast_until.is_none());
+        assert!(app.toast_hidden_at.is_some());
+        app.check_screenshot(false);
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting(None))));
+        app.toast_hidden_at = Some(Instant::now() - super::super::TOAST_HIDE_DELAY);
+        app.check_screenshot(false);
+        assert!(matches!(app.screenshot, Some(Screenshot::Saving { buzz: true })));
+        let mut recorder = app.recorder.take().unwrap();
+        recorder.stdin = None;
+        let output = String::from_utf8(recorder.child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(output.starts_with("screenshot "));
+        assert!(output.contains("/screenshots/") && output.ends_with(".png\n"));
+    }
+
+    #[test]
+    fn keybind_screenshot_waits_for_release_and_ring_clear_without_double_buzz() {
+        let settings = Settings { onboarded: true, clips: false, record_tab: true, ..Settings::default() };
+        let mut app = super::super::App::new(settings.clone(), true, false);
+        let (recorder, events) = test_recorder(&settings);
+        app.recorder = Some(recorder);
+        app.request_screenshot(true);
+        assert_eq!(app.buzz, Some(Kind::Screenshot));
+        app.buzz = None;
+        app.check_screenshot(true);
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting(Some(KeybindRelease { released_at: None, .. })))));
+        app.check_screenshot(false);
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting(Some(KeybindRelease { released_at: Some(_), .. })))));
+        if let Some(Screenshot::Waiting(Some(wait))) = &mut app.screenshot {
+            wait.released_at = Some(Instant::now() - super::super::RING_CLEAR_DELAY);
+        }
+        app.check_screenshot(false);
+        assert!(matches!(app.screenshot, Some(Screenshot::Saving { buzz: false })));
+        events.send(parse_event("saved screenshot 512 0 /tmp/a.png").unwrap()).unwrap();
+        app.check_recorder();
+        assert!(app.screenshot.is_none());
+        assert_eq!(app.toast, Some(("Screenshot saved".into(), true)));
+        assert_eq!(app.buzz, None);
+        let mut recorder = app.recorder.take().unwrap();
+        recorder.stdin = None;
+        let output = String::from_utf8(recorder.child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(output.starts_with("screenshot "));
+
+        let mut app = super::super::App::new(settings.clone(), true, false);
+        let (recorder, _events) = test_recorder(&settings);
+        app.recorder = Some(recorder);
+        app.request_screenshot(true);
+        if let Some(Screenshot::Waiting(Some(wait))) = &mut app.screenshot {
+            wait.armed_at -= super::super::RELEASE_TIMEOUT;
+        }
+        app.check_screenshot(true);
+        assert!(matches!(app.screenshot, Some(Screenshot::Saving { buzz: false })));
+        let mut recorder = app.recorder.take().unwrap();
+        recorder.stdin = None;
+        let output = String::from_utf8(recorder.child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(output.starts_with("screenshot "));
     }
 
     #[test]

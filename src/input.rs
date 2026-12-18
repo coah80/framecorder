@@ -54,6 +54,13 @@ struct DigitalData {
     update_time: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub clip: bool,
+    pub screenshot: bool,
+    pub screenshot_held: bool,
+}
+
 pub struct Input {
     table: *const *const c_void,
     set: u64,
@@ -125,20 +132,25 @@ impl Input {
         })
     }
 
-    pub fn pressed(&self) -> (bool, bool) {
+    pub fn poll(&self) -> State {
         let mut active = ActiveSet { set: self.set, restricted_to_device: 0, secondary_set: 0, padding: 0, priority: 0 };
         unsafe {
             let update: unsafe extern "C" fn(*mut ActiveSet, u32, u32) -> i32 = slot(self.table, SLOT_UPDATE);
             if update(&mut active, std::mem::size_of::<ActiveSet>() as u32, 1) != 0 {
-                return (false, false);
+                return State::default();
             }
             let get: unsafe extern "C" fn(u64, *mut DigitalData, u32, u64) -> i32 = slot(self.table, SLOT_DIGITAL);
-            let pressed = |action| {
+            let read = |action| {
                 let mut data = DigitalData::default();
-                get(action, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) == 0
-                    && data.active && data.state && data.changed
+                if get(action, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) == 0 && data.active {
+                    (data.state && data.changed, data.state)
+                } else {
+                    (false, false)
+                }
             };
-            (pressed(self.clip), pressed(self.screenshot))
+            let (clip, _) = read(self.clip);
+            let (screenshot, screenshot_held) = read(self.screenshot);
+            State { clip, screenshot, screenshot_held }
         }
     }
 
