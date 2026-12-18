@@ -142,6 +142,7 @@ fn recording() -> Recording {
     Recording {
         shape: "wide".into(),
         quality: "high".into(),
+        resolution: Some("1080p".into()),
         fps: "auto".into(),
         game_audio: true,
         mic: true,
@@ -362,7 +363,8 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         // a frame too old to blend: it doesn't say who's watching, so the choice is greyed
         "frame-no-blend" => {
             let old = Remote { live_viewers: None, ..remote() };
-            app.live.insert("demo".into(), live(Some(old)));
+            let rec = Recording { resolution: None, record_tab: None, ..recording() };
+            app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(old)) });
         }
         "live" => seed_live(app, None, false),
         "live-connecting" => seed_live(app, Some(LivePhase::Connecting), false),
@@ -386,7 +388,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         "report-error" => seed_report(app, Phase::Failed("couldn't send the report; check your internet connection and try again".into())),
         // a frame whose panels aren't unlocked: a square was picked, but it records steamvr's view
         "frame-locked" => {
-            let rec = Recording { shape: "square".into(), panels: Some(false), ..recording() };
+            let rec = Recording { shape: "square".into(), resolution: Some("1440p".into()), panels: Some(false), ..recording() };
             app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(remote())) });
         }
         "check" => {

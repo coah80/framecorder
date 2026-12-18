@@ -147,7 +147,7 @@ one session thread (`src/mux.rs`) takes the video and audio packets and sends th
 
 framecorder shares its vulkan device with steamvr through `IVROverlayView`, and every frame it acquires the newest view texture. it copies that into an image of its own and runs it through the same shader, with a plain fit-to-frame grid.
 
-the catch is that steamvr only renders that view while something's recording it. that costs the game about 0.45 ms of gpu per frame and the odd reprojected frame. on the frame it's also fixed at 1920×1080 of the left eye, and asking for another size or eye is silently ignored. the panel source makes steamvr render nothing extra, which is why it's the default.
+the catch is that steamvr only renders that view while something's recording it. that costs the game about 0.45 ms of gpu per frame and the odd reprojected frame. on the frame it's also fixed at 1920×1080 of the left eye, and steamvr ignores requests for another size or eye. the recorder can scale that picture down to 1280×720. if you picked 1440p, the tab uses 1080p until the panels are available again. the panel source makes steamvr render nothing extra, which is why it's the default.
 
 ## what it all costs
 

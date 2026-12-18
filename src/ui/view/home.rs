@@ -46,11 +46,8 @@ fn settings_rows(c: &mut Canvas, f: &mut Fonts, m: &Model, r: Rect, hits: &mut V
             Dominant::Right => format!("{shape} · Both, right dominant"),
         },
     };
-    let quality = match s.quality {
-        Quality::Standard => "Standard",
-        Quality::High => "High",
-        Quality::Max => "Max",
-    };
+    let video = format!("{} · {video}", s.effective_resolution(m.unlocked).label());
+    let quality = s.quality.label();
     let fps = match s.fps {
         FrameRate::Auto => "Match display",
         FrameRate::Sixty => "60 fps",

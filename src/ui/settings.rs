@@ -30,7 +30,25 @@ pub enum Dominant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    R720,
+    R1080,
+    R1440,
+}
+
+impl Resolution {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::R720 => "720p",
+            Self::R1080 => "1080p",
+            Self::R1440 => "1440p",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
+    Low,
     Standard,
     High,
     Max,
@@ -70,6 +88,7 @@ impl Format {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub shape: Shape,
+    pub resolution: Resolution,
     pub eye: Eye,
     pub dominant: Dominant,
     pub quality: Quality,
@@ -105,6 +124,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             shape: Shape::Wide,
+            resolution: Resolution::R1080,
             eye: Eye::Left,
             dominant: Dominant::Right,
             quality: Quality::High,
@@ -128,9 +148,19 @@ impl Default for Settings {
 }
 
 impl Quality {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
     /// Video bitrate in Mbit/s.
     pub fn mbps(self) -> u32 {
         match self {
+            Quality::Low => 10,
             Quality::Standard => 20,
             Quality::High => 40,
             Quality::Max => 80,
@@ -167,6 +197,10 @@ impl Settings {
                 ("eye", "both") => s.eye = Eye::Both,
                 ("dominant", "left") => s.dominant = Dominant::Left,
                 ("dominant", "right") => s.dominant = Dominant::Right,
+                ("resolution", "720p") => s.resolution = Resolution::R720,
+                ("resolution", "1080p") => s.resolution = Resolution::R1080,
+                ("resolution", "1440p") => s.resolution = Resolution::R1440,
+                ("quality", "low") => s.quality = Quality::Low,
                 ("quality", "standard") => s.quality = Quality::Standard,
                 ("quality", "high") => s.quality = Quality::High,
                 ("quality", "max") => s.quality = Quality::Max,
@@ -222,7 +256,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "shape={}\neye={}\ndominant={}\nquality={}\nfps={}\ncodec={}\nformat={}\nremux={}\nfolder={}\ngame_audio={}\nmic={}\nmic_source={}\nsplit_audio={}\nclips={}\nclip={}\npromo={}\nrecord_tab={}\nstats={}\nonboarded={}\n",
+            "shape={}\neye={}\ndominant={}\nresolution={}\nquality={}\nfps={}\ncodec={}\nformat={}\nremux={}\nfolder={}\ngame_audio={}\nmic={}\nmic_source={}\nsplit_audio={}\nclips={}\nclip={}\npromo={}\nrecord_tab={}\nstats={}\nonboarded={}\n",
             match self.shape {
                 Shape::Wide => "wide",
                 Shape::Square => "square",
@@ -238,11 +272,8 @@ impl Settings {
                 Dominant::Left => "left",
                 Dominant::Right => "right",
             },
-            match self.quality {
-                Quality::Standard => "standard",
-                Quality::High => "high",
-                Quality::Max => "max",
-            },
+            self.resolution.label(),
+            self.quality.key(),
             match self.fps {
                 FrameRate::Auto => "auto",
                 FrameRate::Sixty => "60",
@@ -306,6 +337,23 @@ impl Settings {
         self.clips.then_some(self.clip_secs)
     }
 
+    pub fn effective_resolution(&self, panel: bool) -> Resolution {
+        if !panel && self.resolution == Resolution::R1440 { Resolution::R1080 } else { self.resolution }
+    }
+
+    pub fn dimensions(&self, panel: bool) -> (u32, u32) {
+        let (long, short, square) = match self.effective_resolution(panel) {
+            Resolution::R720 => (1280, 720, 960),
+            Resolution::R1080 => (1920, 1080, 1440),
+            Resolution::R1440 => (2560, 1440, 1920),
+        };
+        match self.shape {
+            Shape::Square if panel => (square, square),
+            Shape::Tall if panel => (short, long),
+            _ => (long, short),
+        }
+    }
+
     pub fn promo_extras(&self, panel: bool) -> Vec<(&'static str, Vec<String>)> {
         if !self.promo || !panel {
             return Vec::new();
@@ -330,11 +378,8 @@ impl Settings {
                 Eye::Right => "right",
                 Eye::Both => "both",
             }),
-            ("quality", match self.quality {
-                Quality::Standard => "standard",
-                Quality::High => "high",
-                Quality::Max => "max",
-            }),
+            ("resolution", self.resolution.label()),
+            ("quality", self.quality.key()),
             ("fps", match self.fps {
                 FrameRate::Auto => "auto",
                 FrameRate::Sixty => "60",
@@ -382,6 +427,10 @@ impl Settings {
                     args.extend(["--dominant".into(), "left".into()]);
                 }
             }
+        }
+        if self.effective_resolution(panel) != Resolution::R1080 {
+            let (width, height) = self.dimensions(panel);
+            args.extend(["--width".into(), width.to_string(), "--height".into(), height.to_string()]);
         }
         args.extend(self.common_args(self.quality.mbps()));
         args
@@ -527,7 +576,7 @@ mod tests {
     fn the_stats_ping_gets_the_settings_in_the_services_words() {
         let s = Settings { shape: Shape::BothEyes, eye: Eye::Both, mic: false, clips: false, format: Format::Mkv, fps: FrameRate::Sixty, record_tab: true, stats: false, ..Settings::default() };
         let said: Vec<String> = s.for_stats(false).iter().map(|(k, v)| format!("{k}={v}")).collect();
-        assert_eq!(said.join(" "), "shape=both eye=both quality=high fps=60 codec=hevc format=mkv record_tab=on clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
+        assert_eq!(said.join(" "), "shape=both eye=both resolution=1080p quality=high fps=60 codec=hevc format=mkv record_tab=on clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
         assert_eq!(Settings::parse(&s.text()), s);
     }
 

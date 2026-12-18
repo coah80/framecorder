@@ -67,8 +67,9 @@ pub struct Remote {
 pub struct Recording {
     /// wide, square, tall or both
     pub shape: String,
-    /// standard, high or max
     pub quality: String,
+    #[serde(default)]
+    pub resolution: Option<String>,
     /// auto, 60 or 30
     pub fps: String,
     pub game_audio: bool,
@@ -139,6 +140,8 @@ pub struct RecordingPatch {
     pub shape: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fps: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

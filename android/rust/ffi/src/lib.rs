@@ -232,8 +232,8 @@ impl From<&api::Remote> for RemoteState {
 pub struct RecordingSettings {
     /// wide, square, tall or both
     pub shape: String,
-    /// standard, high or max
     pub quality: String,
+    pub resolution: Option<String>,
     /// auto, 60 or 30
     pub fps: String,
     pub game_audio: bool,
@@ -287,6 +287,7 @@ impl From<api::Recording> for RecordingSettings {
         Self {
             shape: r.shape,
             quality: r.quality,
+            resolution: r.resolution,
             fps: r.fps,
             game_audio: r.game_audio,
             mic: r.mic,
@@ -314,6 +315,8 @@ pub struct RecordingPatch {
     pub shape: Option<String>,
     #[uniffi(default = None)]
     pub quality: Option<String>,
+    #[uniffi(default = None)]
+    pub resolution: Option<String>,
     #[uniffi(default = None)]
     pub fps: Option<String>,
     #[uniffi(default = None)]
@@ -349,6 +352,7 @@ impl From<RecordingPatch> for api::RecordingPatch {
         Self {
             shape: r.shape,
             quality: r.quality,
+            resolution: r.resolution,
             fps: r.fps,
             game_audio: r.game_audio,
             mic: r.mic,

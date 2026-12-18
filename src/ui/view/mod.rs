@@ -19,7 +19,7 @@ use std::time::Duration;
 use super::pairing::clients::Update;
 use super::pairing::{Device, Pairing, Presence};
 use super::paint::{Canvas, Rect, Rgb};
-use super::settings::{Codec, Dominant, Eye, Format, FrameRate, Quality, Settings, Shape};
+use super::settings::{Codec, Dominant, Eye, Format, FrameRate, Quality, Resolution, Settings, Shape};
 use super::text::{Face, Fonts};
 
 pub use onboarding::Step;
@@ -84,6 +84,7 @@ pub enum Action {
     Eye(Eye),
     /// Both eyes blended, with this one filling the middle.
     Blended(Dominant),
+    Resolution(Resolution),
     Quality(Quality),
     Fps(FrameRate),
     Codec(Codec),
@@ -185,6 +186,21 @@ pub struct Model<'a> {
 }
 
 impl Model<'_> {
+    fn shape(&self) -> Shape {
+        if self.unlocked { self.settings.shape } else { Shape::Wide }
+    }
+
+    fn eye_options(&self) -> [(&'static str, Action, bool); 4] {
+        let eye = if self.unlocked { self.settings.eye } else { Eye::Left };
+        let blended = |d| eye == Eye::Both && self.settings.dominant == d;
+        [
+            ("Left eye", Action::Eye(Eye::Left), eye == Eye::Left),
+            ("Right eye", Action::Eye(Eye::Right), eye == Eye::Right),
+            ("Both, left dominant", Action::Blended(Dominant::Left), blended(Dominant::Left)),
+            ("Both, right dominant", Action::Blended(Dominant::Right), blended(Dominant::Right)),
+        ]
+    }
+
     /// Recording settings can't change under a recording.
     fn locked(&self) -> bool {
         !matches!(self.status, Status::Idle)
@@ -194,6 +210,34 @@ impl Model<'_> {
     fn over(&self, r: Rect) -> bool {
         self.pointer.is_some_and(|(x, y)| r.contains(x, y))
     }
+}
+
+fn quality_options(picked: Quality) -> [(&'static str, Action, bool); 4] {
+    [Quality::Low, Quality::Standard, Quality::High, Quality::Max]
+        .map(|q| (q.label(), Action::Quality(q), q == picked))
+}
+
+impl Quality {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Standard => "Standard",
+            Self::High => "High",
+            Self::Max => "Max",
+        }
+    }
+
+    fn estimate(self) -> String {
+        format!("{} Mbit/s · about {} MB a minute", self.mbps(), self.mbps() * 60 / 8)
+    }
+}
+
+fn resolution(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, row: Rect) {
+    let picked = m.settings.effective_resolution(m.unlocked);
+    let options = [Resolution::R720, Resolution::R1080, Resolution::R1440]
+        .map(|r| (r.label(), Action::Resolution(r), r == picked));
+    let (w, h) = m.settings.dimensions(m.unlocked);
+    widgets::choice(c, f, m, hits, row, "Resolution", &format!("{w} × {h}"), &options, m.locked());
 }
 
 pub struct Hit {

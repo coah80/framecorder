@@ -98,13 +98,8 @@ fn question(c: &mut Canvas, f: &mut Fonts, inner: Rect, heading: &str, meaning: 
 
 fn shape(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
     let s = m.settings;
-    let meaning = match s.shape {
-        Shape::Wide => "1920 × 1080",
-        Shape::Square => "1440 × 1440",
-        Shape::Tall => "1080 × 1920",
-        Shape::BothEyes => "",
-    };
-    question(c, f, inner, "Shape", meaning);
+    let (w, h) = s.dimensions(m.unlocked);
+    question(c, f, inner, "Shape", &format!("{w} × {h}"));
     let shapes = [
         (Shape::Wide, "16:9", "Widescreen"),
         (Shape::Square, "1:1", "Square"),
@@ -118,26 +113,20 @@ fn shape(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<H
     }
 
     // With both eyes in the video there's no eye to pick.
-    if s.shape == Shape::BothEyes {
+    if m.shape() == Shape::BothEyes {
         return;
     }
     label(c, f, inner.x, y + TILE_H + 40.0, "EYE");
-    let blended = |d: Dominant| s.eye == Eye::Both && s.dominant == d;
-    let eyes = [
-        ("Left eye", Action::Eye(Eye::Left), s.eye == Eye::Left),
-        ("Right eye", Action::Eye(Eye::Right), s.eye == Eye::Right),
-        ("Both, left dominant", Action::Blended(Dominant::Left), blended(Dominant::Left)),
-        ("Both, right dominant", Action::Blended(Dominant::Right), blended(Dominant::Right)),
-    ];
-    segmented(c, f, m, hits, Rect::new(inner.x, y + TILE_H + 56.0, inner.w, 52.0), &eyes, false);
+    segmented(c, f, m, hits, Rect::new(inner.x, y + TILE_H + 56.0, inner.w, 52.0), &m.eye_options(), !m.unlocked);
 }
 
 /// One shape to pick: a little outline of it, its ratio and a word on it.
 #[allow(clippy::too_many_arguments)]
 fn tile(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, r: Rect, shape: Shape, name: &str, sub: &str) {
     let action = Action::Shape(shape);
-    let selected = m.settings.shape == shape;
-    let hovered = m.over(r);
+    let selected = m.shape() == shape;
+    let alpha = if m.unlocked || selected { 1.0 } else { 0.4 };
+    let hovered = m.unlocked && m.over(r);
     if selected {
         c.fill_rrect(r, 18.0, MAUVE, 0.12);
         c.stroke_rrect(r, 18.0, 2.0, MAUVE, 1.0);
@@ -152,7 +141,7 @@ fn tile(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, r: Rect, 
         if selected {
             c.fill_rrect(o, 6.0, MAUVE, 0.2);
         }
-        c.stroke_rrect(o, 6.0, 2.5, color, 1.0);
+        c.stroke_rrect(o, 6.0, 2.5, color, alpha);
     };
     match shape {
         Shape::Wide => outline(c, cx - 48.0, 96.0),
@@ -163,24 +152,19 @@ fn tile(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, r: Rect, 
             outline(c, cx + 3.0, 44.0);
         }
     }
-    c.text_centered(f, Face::Data, 22.0, cx, r.y + 116.0, name, if selected { MAUVE } else { TEXT }, 1.0);
-    c.text_centered(f, Face::Body, 14.0, cx, r.y + 140.0, sub, SUBTEXT0, 1.0);
-    if !selected {
+    c.text_centered(f, Face::Data, 22.0, cx, r.y + 116.0, name, if selected { MAUVE } else { TEXT }, alpha);
+    c.text_centered(f, Face::Body, 14.0, cx, r.y + 140.0, sub, SUBTEXT0, alpha);
+    if m.unlocked && !selected {
         hits.push(Hit { rect: r, action });
     }
 }
 
 fn quality(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
     let s = m.settings;
-    // Megabits a second, times 60 s, over 8 bits a byte.
-    let meaning = format!("{} Mbit/s · about {} MB a minute", s.quality.mbps(), s.quality.mbps() * 60 / 8);
-    question(c, f, inner, "Quality", &meaning);
-    let qualities = [
-        ("Standard", Action::Quality(Quality::Standard), s.quality == Quality::Standard),
-        ("High", Action::Quality(Quality::High), s.quality == Quality::High),
-        ("Max", Action::Quality(Quality::Max), s.quality == Quality::Max),
-    ];
-    segmented(c, f, m, hits, Rect::new(inner.x, inner.y + CONTROLS_Y, inner.w, PICK_H), &qualities, false);
+    question(c, f, inner, "Quality", &s.quality.estimate());
+    let track = Rect::new(inner.x, inner.y + CONTROLS_Y, inner.w, PICK_H);
+    segmented(c, f, m, hits, track, &quality_options(s.quality), false);
+    resolution(c, f, m, hits, Rect::new(inner.x, track.y + PICK_H + 36.0, inner.w, 108.0));
 }
 
 fn audio(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {

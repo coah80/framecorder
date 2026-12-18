@@ -19,11 +19,12 @@ const MICS_FOR: Duration = Duration::from_secs(3);
 static MICS: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 
 /// What a phone may change, with the tab's defaults. `clip` is seconds.
-const KEYS: [(&str, &str); 16] = [
+const KEYS: [(&str, &str); 17] = [
     ("shape", "wide"),
     ("eye", "left"),
     // with both eyes blended, the eye that fills the middle
     ("dominant", "right"),
+    ("resolution", "1080p"),
     ("quality", "high"),
     ("fps", "auto"),
     ("codec", "hevc"),
@@ -47,7 +48,8 @@ fn allowed(key: &str, value: &str) -> bool {
         "eye" => matches!(value, "left" | "right" | "both"),
         "dominant" => matches!(value, "left" | "right"),
         "shape" => matches!(value, "wide" | "square" | "tall" | "both"),
-        "quality" => matches!(value, "standard" | "high" | "max"),
+        "resolution" => matches!(value, "720p" | "1080p" | "1440p"),
+        "quality" => matches!(value, "low" | "standard" | "high" | "max"),
         "fps" => matches!(value, "auto" | "60" | "30"),
         "codec" => matches!(value, "hevc" | "h264"),
         "format" => matches!(value, "mp4" | "mkv"),
@@ -110,7 +112,7 @@ pub fn read(path: &Path) -> Value {
 pub fn change(path: &Path, changes: &Value) -> Result<Value, String> {
     let _guard = CHANGES.lock().unwrap();
     let Some(changes) = changes.as_object().filter(|c| !c.is_empty()) else {
-        return Err("expected an object with some of eye, dominant, shape, quality, fps, codec, format, remux, folder, game_audio, mic, mic_source, split_audio, record_tab, clips, clip".into());
+        return Err("expected an object with some of eye, dominant, shape, resolution, quality, fps, codec, format, remux, folder, game_audio, mic, mic_source, split_audio, record_tab, clips, clip".into());
     };
     let mut updates: Vec<(String, String)> = Vec::new();
     for (key, v) in changes {
@@ -200,7 +202,7 @@ mod tests {
         let s = read(&dir.path().join("ui.conf"));
         assert_eq!(
             s,
-            json!({"shape": "wide", "eye": "left", "dominant": "right", "quality": "high", "fps": "auto", "codec": "hevc", "format": "mp4", "remux": false, "folder": "", "game_audio": true, "mic": true, "mic_source": "", "split_audio": true, "record_tab": false, "clips": true, "clip": 30})
+            json!({"shape": "wide", "eye": "left", "dominant": "right", "resolution": "1080p", "quality": "high", "fps": "auto", "codec": "hevc", "format": "mp4", "remux": false, "folder": "", "game_audio": true, "mic": true, "mic_source": "", "split_audio": true, "record_tab": false, "clips": true, "clip": 30})
         );
     }
 

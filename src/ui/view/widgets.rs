@@ -33,6 +33,8 @@ pub fn segmented(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, 
     let w = (track.w - 8.0) / options.len() as f32;
     for (i, &(text, action, selected)) in options.iter().enumerate() {
         let seg = Rect::new(track.x + 4.0 + i as f32 * w, track.y + 4.0, w, track.h - 8.0);
+        let locked = locked || (!m.unlocked && action == Action::Resolution(Resolution::R1440));
+        let alpha = if locked { 0.4 } else { 1.0 };
         let hovered = !locked && m.over(seg);
         if selected {
             c.fill_rrect(seg, 11.0, MAUVE, alpha);

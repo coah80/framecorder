@@ -28,7 +28,8 @@ const EYES: [(&str, Option<&str>, &str); 4] = [
 const EYES_OLD: [(&str, Option<&str>, &str); 3] = [("left", None, "left eye"), ("right", None, "right eye"), ("both", None, "both eyes blended")];
 /// 0 is clips off
 const LENGTHS: [(u32, &str); 5] = [(0, "off"), (15, "15 s"), (30, "30 s"), (60, "1 min"), (120, "2 min")];
-const QUALITIES: [(&str, &str); 3] = [("standard", "standard"), ("high", "high"), ("max", "max")];
+const RESOLUTIONS: [(&str, &str); 3] = [("720p", "720p"), ("1080p", "1080p"), ("1440p", "1440p")];
+const QUALITIES: [(&str, &str); 4] = [("low", "low"), ("standard", "standard"), ("high", "high"), ("max", "max")];
 const RATES: [(&str, &str); 3] = [("auto", "auto"), ("60", "60 fps"), ("30", "30 fps")];
 const CODECS: [(&str, &str); 2] = [("hevc", "HEVC"), ("h264", "H.264")];
 const FORMATS: [(&str, &str); 2] = [("mp4", "hybrid MP4"), ("mkv", "MKV")];
@@ -38,6 +39,7 @@ fn defaults() -> Recording {
     Recording {
         shape: "wide".into(),
         quality: "high".into(),
+        resolution: None,
         fps: "auto".into(),
         game_audio: true,
         mic: true,
@@ -58,8 +60,13 @@ fn defaults() -> Recording {
     }
 }
 
+fn qualities(r: &Recording) -> &'static [(&'static str, &'static str)] {
+    if r.resolution.is_some() || r.quality == "low" { &QUALITIES } else { &QUALITIES[1..] }
+}
+
 fn mbps(quality: &str) -> u32 {
     match quality {
+        "low" => 10,
         "standard" => 20,
         "max" => 80,
         _ => 40,
@@ -622,7 +629,11 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
     let picked = |&(e, d, _): &(&str, Option<&str>, &str)| Some(e) == r.eye.as_deref() && (d.is_none() || d == r.dominant.as_deref());
     let eye = r.eye.as_deref().map(|_| if locked { 0 } else { eye_options.iter().position(picked).unwrap_or(0) });
     let length = if r.clips { LENGTHS.iter().position(|(v, _)| *v == r.clip).unwrap_or(2) } else { 0 };
-    let quality = QUALITIES.iter().position(|(v, _)| *v == r.quality).unwrap_or(1);
+    let options = qualities(&r);
+    let quality = options.iter().position(|(v, _)| *v == r.quality).unwrap_or(options.len() - 2);
+    let resolution = r.resolution.as_deref().map(|v| {
+        RESOLUTIONS.iter().position(|(value, _)| *value == v && !(locked && v == "1440p")).unwrap_or(1)
+    });
     let rate = RATES.iter().position(|(v, _)| *v == r.fps).unwrap_or(0);
     let codec = r.codec.as_deref().map(|c| CODECS.iter().position(|(v, _)| *v == c).unwrap_or(0));
     let format = r.format.as_deref().map(|c| FORMATS.iter().position(|(v, _)| *v == c).unwrap_or(0));
@@ -677,7 +688,20 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
                 cx,
             )))
         })
-        .when(locked, |d| d.child(locked_note(eye.is_some())))
+        .when_some(resolution, |d, selected| {
+            let mut options = plain(&RESOLUTIONS);
+            options[2].off = locked;
+            d.child(setting(false, "resolution", None).child(choices(
+                &fp,
+                "resolution",
+                &options,
+                selected,
+                enabled,
+                with(|r, i| Recording { resolution: Some(RESOLUTIONS[i].0.into()), ..r.clone() }),
+                cx,
+            )))
+        })
+        .when(locked, |d| d.child(locked_note(eye.is_some(), resolution.is_some())))
         .child(setting(false, "clips", None).child(choices(
             &fp,
             "clips",
@@ -701,10 +725,10 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
         .child(setting(false, "quality", Some(format!("{} Mbit/s", mbps(&r.quality)))).child(choices(
             &fp,
             "quality",
-            &plain(&QUALITIES),
+            &plain(options),
             quality,
             enabled,
-            with(|r, i| Recording { quality: QUALITIES[i].0.into(), ..r.clone() }),
+            with(|r, i| Recording { quality: qualities(r)[i].0.into(), ..r.clone() }),
             cx,
         )))
         .child(setting(false, "frame rate", None).child(choices(
@@ -930,8 +954,8 @@ fn dropdown(fp: &str, name: &'static str, options: &[SharedString], picked: Opti
         })
 }
 
-/// why the shapes and the eye are greyed out: the panels aren't unlocked on the headset
-fn locked_note(has_eye: bool) -> Div {
+fn locked_note(has_eye: bool, resolution: bool) -> Div {
+    let sizes = if resolution { "1440p, " } else { "" };
     let what = if has_eye { "square, vertical, both eyes and picking an eye" } else { "square, vertical and both eyes" };
     div()
         .flex()
@@ -944,7 +968,7 @@ fn locked_note(has_eye: bool) -> Div {
         .text_size(px(12.))
         .text_color(c(theme::SUBTEXT0))
         .child(icon("lock", 14., c(theme::PEACH)).mt(px(2.)))
-        .child(div().flex_1().min_w_0().child(format!("{what} need the panels unlocked on the headset.")))
+        .child(div().flex_1().min_w_0().child(format!("{sizes}{what} need the panels unlocked on the headset.")))
 }
 
 fn setting(first: bool, name: &str, hint: Option<String>) -> Div {

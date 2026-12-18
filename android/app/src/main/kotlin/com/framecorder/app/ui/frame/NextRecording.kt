@@ -90,15 +90,17 @@ private val Lengths = listOf(0u to "off", 15u to "15 s", 30u to "30 s", 60u to "
 
 /** Without the panels unlocked, the recorder records SteamVR's view: 16:9, the left eye. */
 private const val PANELS_NOTE = "square, vertical, both eyes and picking an eye need the panels unlocked on the headset."
-private val Qualities = listOf("standard" to "standard", "high" to "high", "max" to "max")
+private val Resolutions = listOf("720p", "1080p", "1440p").map { it to it }
+private val Qualities = listOf("low" to "low", "standard" to "standard", "high" to "high", "max" to "max")
 private val Rates = listOf("auto" to "auto", "60" to "60 fps", "30" to "30 fps")
 private val Codecs = listOf("hevc" to "HEVC", "h264" to "H.264")
 private val Formats = listOf("mp4" to "hybrid MP4", "mkv" to "MKV")
 
 /** What the headset uses when nothing's been read from it yet. */
-private val Defaults = RecordingSettings("wide", "high", "auto", gameAudio = true, mic = true, clips = true, clipSecs = 30u, eye = null, dominant = null, panels = null, splitAudio = null, micSource = null, mics = null, codec = null, format = null, remux = null, recordTab = null, folder = null, folders = null)
+private val Defaults = RecordingSettings("wide", "high", resolution = null, fps = "auto", gameAudio = true, mic = true, clips = true, clipSecs = 30u, eye = null, dominant = null, panels = null, splitAudio = null, micSource = null, mics = null, codec = null, format = null, remux = null, recordTab = null, folder = null, folders = null)
 
 private fun mbps(quality: String) = when (quality) {
+    "low" -> 10
     "standard" -> 20
     "max" -> 80
     else -> 40
@@ -137,7 +139,8 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
     // an older headset doesn't say which eye; one without the panels only records 16:9 of the left
     val eyes = s.eye != null
     val panels = s.panels != false
-    val rows = if (eyes) 4 else 3
+    val resolution = s.resolution
+    val rows = 3 + listOfNotNull(s.eye, resolution).size
     val eyeChoices = eyeChoices(blend, s.dominant != null)
     Column(modifier) {
         GroupLabel("next recording")
@@ -153,6 +156,14 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
             if (eyes) {
                 Group(1, rows, "eye") {
                     Choices(eyeChoices, if (panels) eyeKey(s.eye ?: "left", s.dominant) else "left", enabled && panels, lines = if (blend) 2 else 1) { onChange(eyePatch(it)) }
+                }
+            }
+            if (resolution != null) {
+                Group(rows - 3, rows, "resolution") {
+                    val picked = if (!panels && resolution == "1440p") "1080p" else resolution
+                    Choices(Resolutions, picked, enabled, allowed = { panels || it != "1440p" }) {
+                        onChange(RecordingPatch(resolution = it))
+                    }
                 }
             }
             Group(rows - 2, rows, "clip length") {
@@ -177,7 +188,7 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
         }
         if (note != null || (enabled && !panels)) {
             Text(
-                note ?: PANELS_NOTE,
+                note ?: if (resolution != null) "1440p, $PANELS_NOTE" else PANELS_NOTE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
@@ -200,7 +211,8 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
                 val sound = 2 + listOfNotNull(codec, format, folders).size
                 val groups = sound + if (mics != null) 2 else 1
                 Group(0, groups, "quality · ${mbps(settings.quality)} Mbit/s") {
-                    Choices(Qualities, settings.quality, true) { onChange(RecordingPatch(quality = it)) }
+                    val qualities = if (resolution != null || settings.quality == "low") Qualities else Qualities.drop(1)
+                    Choices(qualities, settings.quality, true) { onChange(RecordingPatch(quality = it)) }
                 }
                 Group(1, groups, "frame rate") {
                     Choices(Rates, settings.fps, true) { onChange(RecordingPatch(fps = it)) }

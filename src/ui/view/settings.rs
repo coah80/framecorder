@@ -75,43 +75,23 @@ fn video(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<H
 
     let [shape_row, eye_row, quality_row, fps_row] = rows(c, inner);
     // Without the panels it's SteamVR's view, whatever was picked.
-    let (shape, eye) = if m.unlocked { (s.shape, s.eye) } else { (Shape::Wide, Eye::Left) };
+    let shape = m.shape();
     let shapes = [
         ("16:9", Action::Shape(Shape::Wide), shape == Shape::Wide),
         ("1:1", Action::Shape(Shape::Square), shape == Shape::Square),
         ("9:16", Action::Shape(Shape::Tall), shape == Shape::Tall),
         ("Both eyes", Action::Shape(Shape::BothEyes), shape == Shape::BothEyes),
     ];
-    let meaning = match shape {
-        Shape::Wide => "1920 × 1080",
-        Shape::Square => "1440 × 1440",
-        Shape::Tall => "1080 × 1920",
-        Shape::BothEyes => "",
-    };
-    choice(c, f, m, hits, shape_row, "Shape", meaning, &shapes, locked || !m.unlocked);
+    let half = (inner.w - GAP) / 2.0;
+    choice(c, f, m, hits, Rect { w: half, ..shape_row }, "Shape", "", &shapes, locked || !m.unlocked);
+    resolution(c, f, m, hits, Rect { x: shape_row.x + half + GAP, w: half, ..shape_row });
 
-    let blended = |d: Dominant| eye == Eye::Both && s.dominant == d;
-    let eyes = [
-        ("Left eye", Action::Eye(Eye::Left), eye == Eye::Left),
-        ("Right eye", Action::Eye(Eye::Right), eye == Eye::Right),
-        ("Both, left dominant", Action::Blended(Dominant::Left), blended(Dominant::Left)),
-        ("Both, right dominant", Action::Blended(Dominant::Right), blended(Dominant::Right)),
-    ];
     // SteamVR's view is always the left eye, and both-eyes shape already has both.
     let fixed = !m.unlocked || shape == Shape::BothEyes;
-    choice(c, f, m, hits, eye_row, "Eye", "", &eyes, locked || fixed);
+    choice(c, f, m, hits, eye_row, "Eye", "", &m.eye_options(), locked || fixed);
 
-    let qualities = [
-        ("Standard", Action::Quality(Quality::Standard), s.quality == Quality::Standard),
-        ("High", Action::Quality(Quality::High), s.quality == Quality::High),
-        ("Max", Action::Quality(Quality::Max), s.quality == Quality::Max),
-    ];
-    // Megabits a second, times 60 s, over 8 bits a byte.
-    let meaning = format!("{} Mbit/s · about {} MB a minute", s.quality.mbps(), s.quality.mbps() * 60 / 8);
-    choice(c, f, m, hits, quality_row, "Quality", &meaning, &qualities, locked);
+    choice(c, f, m, hits, quality_row, "Quality", &s.quality.estimate(), &quality_options(s.quality), locked);
 
-    // the last two side by side, there's room for four rows
-    let half = (fps_row.w - GAP) / 2.0;
     let rates = [
         ("Match display", Action::Fps(FrameRate::Auto), s.fps == FrameRate::Auto),
         ("60 fps", Action::Fps(FrameRate::Sixty), s.fps == FrameRate::Sixty),

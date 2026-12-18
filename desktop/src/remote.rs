@@ -307,6 +307,7 @@ fn recording_patch(old: &Recording, new: &Recording) -> RecordingPatch {
     RecordingPatch {
         shape: (old.shape != new.shape).then(|| new.shape.clone()),
         quality: (old.quality != new.quality).then(|| new.quality.clone()),
+        resolution: new.resolution.clone().filter(|_| old.resolution != new.resolution),
         fps: (old.fps != new.fps).then(|| new.fps.clone()),
         game_audio: (old.game_audio != new.game_audio).then_some(new.game_audio),
         mic: (old.mic != new.mic).then_some(new.mic),

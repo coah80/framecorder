@@ -196,6 +196,7 @@ impl Mock {
                 s.eye = super::settings::Eye::Both;
                 s.dominant = dominant;
             }
+            Action::Resolution(r) => s.resolution = r,
             Action::Quality(q) => s.quality = q,
             Action::Fps(fps) => s.fps = fps,
             Action::Codec(codec) => s.codec = codec,
