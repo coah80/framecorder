@@ -19,12 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 
-/**
- * The first time the app opens: what it's about to ask android for, in a
- * sentence each, before the system dialogs. [wants] is which permissions
- * aren't granted yet (see [firstAsk]); the videos one matters most, since
- * without it a reinstall downloads every clip again.
- */
 @Composable
 fun FirstAsk(wants: List<String>, onDismiss: () -> Unit, onContinue: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -33,8 +27,8 @@ fun FirstAsk(wants: List<String>, onDismiss: () -> Unit, onContinue: () -> Unit)
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(dotted("permissions"), style = MaterialTheme.typography.headlineSmall)
-            if (VIDEO_PERMISSION in wants) {
-                Line(FcIcons.Library, "videos", VIDEO_PERMISSION_WHY)
+            if (wants.any { it in MEDIA_PERMISSIONS }) {
+                Line(FcIcons.Library, "photos and videos", MEDIA_PERMISSION_WHY)
             }
             if (Manifest.permission.POST_NOTIFICATIONS in wants) {
                 Line(FcIcons.Bell, "notifications", "when a file arrives")

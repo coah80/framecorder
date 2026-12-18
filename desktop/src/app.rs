@@ -122,7 +122,7 @@ pub struct FrameApp {
     pub search: FocusHandle,
     /// the library itself holds the keyboard when nothing else does, for ctrl+f
     pub library: FocusHandle,
-    pub screenshot: Option<PathBuf>,
+    pub screenshot: Option<(PathBuf, gpui::Entity<gpui::RetainAllImageCache>)>,
     /// the gallery's scrolling, so a drag can scroll it at the edges
     pub gallery: ScrollHandle,
     pub selection: Selection,
@@ -245,8 +245,10 @@ impl FrameApp {
                         .await;
                     let alive = this.update(cx, |app, cx| {
                         let mut changed = false;
-                        if clips.len() != app.clips.len() || clips.iter().zip(&app.clips).any(|(a, b)| a.key != b.key) {
-                            app.clips = clips;
+                        if clips.len() != app.clips.len()
+                            || clips.iter().zip(&app.clips).any(|(a, b)| a.key != b.key || a.location != b.location)
+                        {
+                            app.set_clips(clips);
                             app.request_thumbs(cx);
                             changed = true;
                         }
@@ -353,12 +355,21 @@ impl FrameApp {
         app
     }
 
+    pub fn set_clips(&mut self, clips: Vec<Clip>) {
+        if let Some((path, _)) = &self.screenshot {
+            if !clips.iter().any(|clip| clip.location == *path) {
+                self.screenshot = None;
+            }
+        }
+        self.clips = clips;
+    }
+
     fn refresh(&mut self) {
         if self.demo {
             return;
         }
         self.statuses = self.core.engine.statuses();
-        self.clips = sync::library(&self.core.engine);
+        self.set_clips(sync::library(&self.core.engine));
     }
 
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
@@ -419,7 +430,7 @@ impl FrameApp {
     // thumbnails
 
     pub fn request_thumbs(&mut self, cx: &mut Context<Self>) {
-        let dir = thumbs::dir();
+        let dir = if self.demo { self.core.state_dir.join("thumbs") } else { thumbs::dir() };
         let jobs: Vec<_> = self
             .clips
             .iter()
@@ -498,6 +509,7 @@ impl FrameApp {
         if page == Page::Pair {
             self.open_pair(None, cx);
         } else {
+            self.screenshot = None;
             self.page = page;
             self.pairing.tasks.clear();
         }
@@ -517,7 +529,7 @@ impl FrameApp {
         if clip.location.exists() {
             log::info!("opening {}", clip.location.display());
             if clip.kind == "screenshot" {
-                self.screenshot = Some(clip.location.clone());
+                self.screenshot = Some((clip.location.clone(), gpui::RetainAllImageCache::new(cx)));
                 cx.notify();
             } else {
                 cx.open_with_system(&clip.location);
@@ -562,7 +574,7 @@ impl FrameApp {
     /// clips whose files were deleted or moved out of the folder leave the
     /// library. the 2 s check drops them too, a click just got there first
     pub fn drop_gone(&mut self, cx: &mut Context<Self>) {
-        self.clips = self.clips.iter().filter(|c| c.location.exists()).cloned().collect();
+        self.set_clips(self.clips.iter().filter(|c| c.location.exists()).cloned().collect());
         cx.notify();
     }
 
@@ -752,7 +764,7 @@ impl FrameApp {
         let (key, path) = (clip.key.clone(), clip.location.clone());
         let bin = if cfg!(windows) { "the recycle bin" } else { "the trash" };
         if self.demo {
-            self.clips = self.clips.iter().filter(|c| c.key != key).cloned().collect();
+            self.set_clips(self.clips.iter().filter(|c| c.key != key).cloned().collect());
             self.toast(format!("moved it to {bin}"), cx);
             return;
         }
@@ -765,7 +777,7 @@ impl FrameApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(()) => {
-                        app.clips = app.clips.iter().filter(|c| c.key != key).cloned().collect();
+                        app.set_clips(app.clips.iter().filter(|c| c.key != key).cloned().collect());
                         app.toast(format!("moved it to {bin}"), cx);
                     }
                     Err(e) => app.toast(format!("couldn't delete it: {e}"), cx),
@@ -981,6 +993,7 @@ impl FrameApp {
     /// time, a notification says where it went
     pub fn keep_running_on_close(&mut self, cx: &mut Context<Self>) -> bool {
         // nothing streams with no window to see it in
+        self.screenshot = None;
         self.stop_live(cx);
         if self.demo || !self.background || self.tray.is_none() {
             return false;
@@ -1119,6 +1132,7 @@ impl FrameApp {
     }
 
     pub fn open_pair(&mut self, replaces: Option<String>, cx: &mut Context<Self>) {
+        self.screenshot = None;
         self.page = Page::Pair;
         let p = &mut self.pairing;
         p.code.clear();
@@ -1338,8 +1352,8 @@ pub fn narrow(window: &Window) -> bool {
 
 impl Render for FrameApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if let Some(path) = &self.screenshot {
-            clips::lightbox(self, path, window, cx)
+        let body = if let Some((path, cache)) = &self.screenshot {
+            clips::lightbox(self, path, cache, window, cx)
         } else if self.page == Page::Live && self.showing_fullscreen(window, cx) {
             live::fullscreen(self, window, cx)
         } else if self.page == Page::Pair {

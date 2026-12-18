@@ -471,7 +471,7 @@ impl Handle {
     }
 }
 
-fn run(mut writer: Writer, rx: Receiver<Packet>) -> Result<Saved> {
+pub fn lower_priority() {
     // The game comes first, for the CPU and the disk.
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, 19);
@@ -479,6 +479,10 @@ fn run(mut writer: Writer, rx: Receiver<Packet>) -> Result<Saved> {
         const BEST_EFFORT_LOWEST: libc::c_long = (2 << 13) | 7;
         libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_long, BEST_EFFORT_LOWEST);
     }
+}
+
+fn run(mut writer: Writer, rx: Receiver<Packet>) -> Result<Saved> {
+    lower_priority();
     let mut failure = None;
     for p in rx {
         if let Err(e) = writer.write(&p, false) {

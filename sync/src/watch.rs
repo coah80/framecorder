@@ -160,8 +160,9 @@ impl Watcher {
 
         if mask.contains(EventMask::ISDIR) {
             let appeared = mask.intersects(EventMask::CREATE | EventMask::MOVED_TO);
-            let ours = (is(&self.parent) && Some(OsStr::new(name)) == self.paths.videos.file_name())
-                || (is(&self.videos) && matches!(name, "clips" | "screenshots"));
+            let named = |dir: &Path| dir.file_name() == Some(OsStr::new(name));
+            let ours = (is(&self.parent) && named(&self.paths.videos))
+                || (is(&self.videos) && (named(&self.paths.clips) || named(&self.paths.screenshots)));
             if appeared && ours {
                 self.watch_videos();
                 self.publish(self.library.rescan());

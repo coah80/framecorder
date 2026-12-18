@@ -33,28 +33,34 @@ async function main(screen: Screen): Promise<string | void> {
 }
 
 async function install(screen: Screen): Promise<string | void> {
-  const auth = headset.unlocked() ? "ok" : await authorize(screen)
+  const unlocked = headset.unlocked()
+  const auth = unlocked ? "ok" : await authorize(screen)
   if (auth === "quit") return
   await headset.install((status) => screen.busy("installing framecorder", status), auth === "skip")
+  const needsUnlock = () => !headset.unlocked() || (unlocked && headset.helperOutdated())
+  let pending = needsUnlock()
   let failure = ""
-  if (auth !== "skip" && !headset.unlocked() && (await authorize(screen, true)) === "ok") {
-    screen.busy("installing framecorder", "unlocking the panels")
+  if (pending && auth !== "skip" && (await authorize(screen, true)) === "ok") {
+    screen.busy("installing framecorder", unlocked ? "updating the panel helper" : "unlocking the panels")
     try {
       await headset.unlock()
+      pending = needsUnlock()
     } catch (e) {
       failure = e instanceof Error ? e.message : String(e)
     }
   }
-  if (!headset.unlocked()) {
+  if (pending) {
     const command = headset.manualUnlock()
+    const status = headset.unlocked()
+      ? "the panel helper still needs updating."
+      : "framecorder records steamvr's view (16:9, left eye) until you unlock the panels."
     await screen.ask(
       "framecorder is installed",
-      "framecorder records steamvr's view (16:9, left eye) until you unlock the panels.\n\n" +
-        "choose done to print this command in your terminal.\n\n" + command,
+      status + "\n\nchoose done to print this command in your terminal.\n\n" + command,
       [done],
       "good",
     )
-    const hint = "to unlock the panels, run this in konsole or over ssh on the frame. " +
+    const hint = "run this in konsole or over ssh on the frame. " +
       "if you don't have a steamos password yet, run passwd first."
     return [failure, hint, command].filter(Boolean).join("\n\n")
   }

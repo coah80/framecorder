@@ -70,7 +70,7 @@ press and hold the right thumbstick, or hit **Screenshot** in the tab or a paire
 
 by default, if the framecorder tab is open, close it to take the shot. framecorder waits for the tab to fade out. turn on **Record this tab** under settings, general to include it and take the shot right away.
 
-each shot uses your video view and resolution and saves a png in `screenshots` inside your recordings folder. open **screenshots** in the app's library to see them. on android they're also in `Pictures/Framecorder`.
+each shot uses your video view and resolution and saves a png in `screenshots` inside your recordings folder. open **screenshots** in the app's library to see them. on android they're also in `Pictures/framecorder`.
 
 from the command line, run `framecorder --screenshot shot.png` with your usual video options, or send `screenshot shot.png` to a recorder running with `--control`.
 
@@ -112,7 +112,7 @@ prefer to handle that yourself? choose **skip, unlock manually**. framecorder in
 
 framecorder updates itself. a timer (`framecorder-update.timer`) looks for a new release every 6 hours, swaps the files in, and the tab restarts into the new version once nothing's recording. it only takes a release signed with framecorder's own key, which isn't kept on github, so getting into the repo or the site isn't enough to put something on your headset. the desktop app checks its updates the same way. to turn that off: settings, general, "automatic updates". updates and the installer leave it off, and the update button in the apps still works. run the installer again to update right away (the desktop and android apps offer that too when a new version is out), or to remove framecorder. the script is `site/install`, the site workflow builds the installer with `installer/build.sh`.
 
-unlocking puts the panel helper in place: `framecorder-grab`, a tiny program owned by root in `~/.local/lib/framecorder` with `cap_sys_admin` (reading another process's framebuffers needs it). it's the only part of framecorder with a permission, and it does one thing: turn a framebuffer into a dmabuf the recorder can read, passed over a socket (`src/grab.rs`). a permission lives on the file it's given to, and updates replace files, so it's not the recorder that holds it: updates never touch the helper and the panels stay unlocked.
+unlocking puts the panel helper in place: `framecorder-grab`, a tiny program owned by root in `~/.local/lib/framecorder` with `cap_sys_admin` (reading another process's framebuffers needs it). it's the only part of framecorder with a permission, and it does one thing: turn a framebuffer into a dmabuf the recorder can read, passed over a socket (`src/grab.rs`). a permission lives on the file it's given to, and updates replace files, so it's not the recorder that holds it: automatic updates leave the helper alone. if the helper has changed, the installer asks for your password to update it.
 
 work happens on `dev`. `main` is what's released: the site deploys from it, and everything people download comes from its releases, so pushing to `dev` changes nothing for anyone. when it's time for a release, merge `dev` into `main`, bump the versions (`Cargo.toml`, `sync/Cargo.toml`, `app/Cargo.toml`, `desktop/Cargo.toml`), and make the release.
 

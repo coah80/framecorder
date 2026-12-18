@@ -26,6 +26,7 @@ impl Screenshots {
         let (jobs, work) = mpsc::sync_channel::<(PathBuf, OwnedFd)>(1);
         let (done, finished) = mpsc::channel();
         let writer = thread::Builder::new().name("screenshot".into()).spawn(move || {
+            crate::writer::lower_priority();
             for (path, fd) in work {
                 let result = save(&path, fd, layout);
                 let _ = done.send(());

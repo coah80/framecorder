@@ -49,7 +49,7 @@ Performance on the headset comes first, so the stack is as small as it gets:
   lines of our own HTTP/1.1 around them: keep-alive, `Content-Length` bodies
   up to 16 KB, no chunked uploads (nobody uploads anything).
 - **inotify** directly (not `notify`): one thread blocked in `read()`,
-  watching the two video folders and the state folder.
+  watching recordings, clips, screenshots, settings and sync state.
 - **mdns-sd**, pure Rust, no avahi. IPv4 only, loopback off, checks for new
   network interfaces every 15 s so it notices Wi-Fi coming back after
   standby.
@@ -111,11 +111,11 @@ if it's taken another one is picked and written to info.json).
 | `DELETE /pair` | 204. Forgets the device identified by its bearer token |
 | `GET /update` | `{"installed","latest":string\|null,"available","updating"}`. An offline check still returns HTTP 200 with the installed version, current service state, and `error` |
 | `POST /update` | Starts the update service. 202 with `{"started":true}`, or 500 with `error` if it cannot start |
-| `GET /clips` | `[{"id","kind":"clip"\|"recording"\|"screenshot","name","size","duration_s"\|null,"created"}]`, newest first. `id` is `c-<stem>` / `r-<stem>` (hex after `~` for odd names), URL-safe and stable |
+| `GET /clips` | `[{"id","kind":"clip"\|"recording"\|"screenshot","name","size","duration_s"\|null,"created"}]`, newest first. `id` is `c-<stem>` / `r-<stem>` / `s-<stem>` (hex after `~` for odd names), URL-safe and stable |
 | `GET\|HEAD /clips/{id}/file` | the file. `Range: bytes=` (single range, open-ended and suffix too) gets a 206 with `Content-Range`; unsatisfiable gets 416. `ETag` + `If-Range` supported. `Content-Type: video/mp4` for video or `image/png` for screenshots |
 | `GET /events` | Server-Sent Events: `event: new` + clip JSON when a file finishes, `event: removed` + `{"id"}`, `event: settings` with the recording settings on connection and whenever they change, `: keepalive` every 25 s. One stream per device; a new one replaces the old |
 | `DELETE /clips/{id}` | 204 only if `delete_after_sync` is true in settings.json, else 403. The app calls this after a verified download, so the setting means what it says |
-| `GET /recording` | the recording settings from the dashboard tab's `ui.conf`: `{"shape":"wide"\|"square"\|"tall"\|"both","quality":"standard"\|"high"\|"max","fps":"auto"\|"60"\|"30","eye":"left"\|"right","panels":bool,"game_audio","mic","clips","clip":15\|30\|60\|120}`. Defaults when the tab hasn't saved any. `panels` is false when the tab reports the panel helper is locked; missing tab status defaults to true |
+| `GET /recording` | the recording settings from the dashboard tab's `ui.conf`: `{"shape":"wide"\|"square"\|"tall"\|"both","resolution":"720p"\|"1080p"\|"1440p","quality":"low"\|"standard"\|"high"\|"max","fps":"auto"\|"60"\|"30","eye":"left"\|"right"\|"both","panels":bool,"game_audio":bool,"mic":bool,"record_tab":bool,"clips":bool,"clip":15\|30\|60\|120}`. Defaults when the tab hasn't saved any. `panels` is false when the tab reports the panel helper is locked; missing tab status defaults to true |
 | `GET /frame` | how the headset's doing: `{"battery":{"percent","charging"}\|null,"storage":{"free","total","videos"}\|null}`, bytes. The battery is the headset's own from `/sys/class/power_supply` (`FRAMECORDER_POWER_SUPPLY` points elsewhere, for trying it off a headset). `/events` sends it as `event: frame` when the stream opens and when it changes, looked at every 25 s |
 | `GET /remote` | what the dashboard tab is up to: `{"available","ready","recording","running","elapsed_ms","clips":secs\|null,"clip_ready","screenshots"}`. Only send the screenshot command when `screenshots` is true. `available` is false when the tab isn't running. `/events` sends the same as `event: remote` when the stream opens and whenever it changes |
 | `POST /remote` `{"do":"record"\|"stop"\|"clip"\|"screenshot"}` | passes it to the tab (`command.json` in, `status.json` back) and answers once the tab has: the new status, 409 with the tab's reason, 503 when it isn't running, 504 if it didn't answer within 4 s |
@@ -124,6 +124,7 @@ if it's taken another one is picked and written to info.json).
 A file counts as finished when it's renamed (or written and closed) to
 `*.mp4` or `*.mkv` in the recording folder or its `clips/` subfolder, or to
 `*.png` in `screenshots/`. Files already there at startup count too.
+The service skips `clips/` and `screenshots/` if they are symlinks.
 
 Send `X-Framecorder-Screenshots: 1` on both `GET /clips` and `GET /events`
 to include screenshots and their removal events. They have kind `screenshot`,

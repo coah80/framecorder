@@ -20,7 +20,9 @@ fun share(context: Context, gallery: MediaGallery, clips: List<Clip>) {
  * the file can be read, else MediaStore's (which share sheets show as a number).
  */
 fun shareUri(context: Context, gallery: MediaGallery, clip: Clip): Uri =
-    gallery.file(clip.location)?.let { FileProvider.getUriForFile(context, "${context.packageName}.files", it) } ?: Uri.parse(clip.location)
+    gallery.file(clip.location)?.let {
+        runCatching { FileProvider.getUriForFile(context, "${context.packageName}.files", it) }.getOrNull()
+    } ?: Uri.parse(clip.location)
 
 /**
  * A send intent for these videos that carries their file names, so the share

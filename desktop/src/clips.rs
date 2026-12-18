@@ -13,7 +13,13 @@ use crate::widgets::{card, data, icon, kind_chip, label, outline, primary, spinn
 use crate::{format, search, selection};
 use framecorder_app_lib::core::engine::{State, Status};
 
-pub fn lightbox(app: &FrameApp, path: &std::path::Path, window: &mut Window, cx: &mut Context<FrameApp>) -> AnyElement {
+pub fn lightbox(
+    app: &FrameApp,
+    path: &std::path::Path,
+    cache: &gpui::Entity<gpui::RetainAllImageCache>,
+    window: &mut Window,
+    cx: &mut Context<FrameApp>,
+) -> AnyElement {
     if !app.library.is_focused(window) {
         app.library.focus(window, cx);
     }
@@ -33,7 +39,7 @@ pub fn lightbox(app: &FrameApp, path: &std::path::Path, window: &mut Window, cx:
         .size_full()
         .relative()
         .bg(c(theme::CRUST))
-        .child(img(path.to_owned()).size_full().object_fit(ObjectFit::Contain))
+        .child(img(path).image_cache(cache).size_full().object_fit(ObjectFit::Contain))
         .child(
             div().absolute().right(px(16.)).top(px(16.)).size(px(40.)).rounded_full()
                 .bg(a(theme::CRUST, 0.85)).cursor_pointer().flex().items_center().justify_center()

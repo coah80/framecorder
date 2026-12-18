@@ -44,6 +44,12 @@ export function unlocked(): boolean {
   return has(join(HOME, HELPER)) || has(RECORDER)
 }
 
+export function helperOutdated(): boolean {
+  const installed = join(HOME, HELPER)
+  const release = join(SHARE, "release/bin/framecorder-grab")
+  return !existsSync(installed) || !readFileSync(release).equals(readFileSync(installed))
+}
+
 export function hasPassword(): boolean {
   const status = spawnSync("passwd", ["-S"], { encoding: "utf8" })
   if (status.status === 0) {

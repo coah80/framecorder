@@ -24,7 +24,9 @@ const INVALID_DEVICE: i32 = 9;
 
 const SET: &str = "/actions/framecorder";
 const CLIP: &str = "/actions/framecorder/in/clip";
+const SCREENSHOT: &str = "/actions/framecorder/in/screenshot";
 const BUZZ: &str = "/actions/framecorder/out/haptic";
+const SCREENSHOT_BUZZ: &str = "/actions/framecorder/out/screenshot_haptic";
 
 /// The manifest and default bindings, written out next to each other at
 /// startup since SteamVR reads them from disk.
@@ -116,9 +118,9 @@ impl Input {
             table,
             set: handle(SLOT_ACTION_SET, SET)?,
             clip: handle(SLOT_ACTION, CLIP)?,
-            screenshot: handle(SLOT_ACTION, "/actions/framecorder/in/screenshot")?,
+            screenshot: handle(SLOT_ACTION, SCREENSHOT)?,
             buzz: handle(SLOT_ACTION, BUZZ)?,
-            screenshot_buzz: handle(SLOT_ACTION, "/actions/framecorder/out/screenshot_haptic")?,
+            screenshot_buzz: handle(SLOT_ACTION, SCREENSHOT_BUZZ)?,
             left_hand: handle(SLOT_SOURCE, "/user/hand/left")?,
         })
     }

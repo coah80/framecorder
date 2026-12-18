@@ -125,8 +125,12 @@ const FILES: [&[u8]; 9] = [
     include_bytes!("../assets/demo/clip8.mp4"),
 ];
 
-fn place(dir: &str, bytes: &[u8], name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join("framecorder-demo").join(dir).join(name);
+pub fn dir() -> PathBuf {
+    std::env::temp_dir().join("framecorder-demo")
+}
+
+fn place(folder: &str, bytes: &[u8], name: &str) -> PathBuf {
+    let path = dir().join(folder).join(name);
     let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| std::fs::write(&path, bytes));
     if let Err(e) = written {
         log::warn!("couldn't write the demo clip {}: {e}", path.display());

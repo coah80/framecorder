@@ -376,11 +376,21 @@ fn calibration(eye: usize) -> Option<Lens> {
         let Ok(text) = std::fs::read_to_string(entry.path().join("config.json")) else { continue };
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
         let config = &json["tracking_to_eye_transform"][eye];
-        let Ok(eye_to_head) = serde_json::from_value(config["eye_to_head"].clone()) else { continue };
-        let Ok(intrinsics) = serde_json::from_value::<[[f64; 3]; 3]>(config["intrinsics"].clone()) else { continue };
-        let Some(grow) = config["grow_for_undistort"].as_f64() else { continue };
-        if intrinsics[0][0] > 0.0 && intrinsics[1][1] > 0.0 && grow >= 0.0 {
+        let eye_to_head = serde_json::from_value(config["eye_to_head"].clone()).ok();
+        let intrinsics = serde_json::from_value::<[[f64; 3]; 3]>(config["intrinsics"].clone())
+            .ok().filter(|m| m[0][0] > 0.0 && m[1][1] > 0.0);
+        let grow = config["grow_for_undistort"].as_f64().filter(|g| *g >= 0.0);
+        if let (Some(eye_to_head), Some(intrinsics), Some(grow)) = (eye_to_head, intrinsics, grow) {
             return Some(Lens { head_to_eye: cant(eye, eye_to_head), intrinsics, span: 2.0 * (1.0 + grow) });
+        }
+        for (key, missing) in [
+            ("eye_to_head", eye_to_head.is_none()),
+            ("intrinsics", intrinsics.is_none()),
+            ("grow_for_undistort", grow.is_none()),
+        ] {
+            if missing {
+                log::warn!("eye {eye}: missing or invalid factory calibration key {key}");
+            }
         }
     }
     log::info!("eye {eye}: no headset calibration found, assuming the display isn't canted");

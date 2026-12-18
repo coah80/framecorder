@@ -34,7 +34,7 @@ getting from a framebuffer id to the actual memory behind it is the one privileg
 
 the installer gives that capability to `framecorder-grab`, a tiny root-owned helper in `~/.local/lib/framecorder`. it exports the buffer as a dmabuf, a file descriptor for a chunk of gpu memory, and passes it to the recorder over a socket.
 
-updates leave the helper alone, so replacing the recorder doesn't lose the permission. without an unlocked helper, the tab records steamvr's headset view instead, which needs no permission.
+automatic updates leave the helper alone, so replacing the recorder doesn't lose the permission. the installer compares the installed helper with the new one and asks for authorization if they differ. without an unlocked helper, the tab records steamvr's headset view instead, which needs no permission.
 
 a couple of details that matter:
 

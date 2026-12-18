@@ -29,7 +29,7 @@ running on it.** Anything saved meanwhile waits on the Frame and catches up.
 - **Syncing**: the core keeps an event stream open, downloads new files within
   a moment of them being saved, resumes with `Range` after a drop or a kill,
   and hands finished files to MediaStore. Videos go to `Movies/framecorder`,
-  clips in `clips/`, and PNGs to `Pictures/Framecorder`. A foreground service (`dataSync`) keeps it going with the app
+  clips in `clips/`, and PNGs to `Pictures/framecorder`. A foreground service (`dataSync`) keeps it going with the app
   closed, with a partial wake lock only while a download runs.
 - **Library**: tap a video to play it or a screenshot to view it full screen. Square
   thumbnails the phone makes itself, packed tight in rounded blocks by day,
@@ -92,7 +92,7 @@ running on it.** Anything saved meanwhile waits on the Frame and catches up.
   switch in settings turns these off; the syncing one is Android's own);
   wallpaper colors on Android 12+; a vector adaptive icon with a themed
   (monochrome) layer.
-- The first start asks to see your videos, so a reinstall finds what the
+- The first start asks to see your photos and videos, so a reinstall finds what the
   old install saved instead of downloading it all again; settings has a row
   to turn that on later. Once a day it also asks GitHub for a newer app and,
   if there is one, settings shows a quiet card that opens the download.

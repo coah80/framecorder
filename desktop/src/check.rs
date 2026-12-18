@@ -46,9 +46,8 @@ impl FrameApp {
     pub fn open_check(&mut self, fingerprint: String, cx: &mut Context<Self>) {
         self.frame = Some(fingerprint.clone());
         self.check = Some(Check { fingerprint, steps: Vec::new(), running: false, task: None });
-        self.page = Page::Check;
+        self.go(Page::Check, cx);
         self.run_check(cx);
-        cx.notify();
     }
 
     pub fn close_check(&mut self, cx: &mut Context<Self>) {

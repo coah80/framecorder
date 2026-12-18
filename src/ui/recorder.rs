@@ -4,7 +4,8 @@
 //! otherwise it runs for one recording at a time.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::fd::FromRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -93,22 +94,57 @@ pub struct Recorder {
 pub enum Screenshot {
     Waiting,
     Saving,
-    Standalone(std::thread::JoinHandle<Result<()>>),
+    Standalone(StillCapture),
+}
+
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub struct StillCapture {
+    child: Child,
+    started: Instant,
+    stderr: File,
+}
+
+impl StillCapture {
+    fn spawn(command: &mut Command) -> Result<Self> {
+        let fd = unsafe { libc::memfd_create(c"screenshot-stderr".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("opening the screenshot log");
+        }
+        let stderr = unsafe { File::from_raw_fd(fd) };
+        let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr.try_clone()?).spawn()?;
+        Ok(Self { child, started: Instant::now(), stderr })
+    }
+
+    pub fn poll(&mut self) -> Result<bool> {
+        match self.child.try_wait()? {
+            Some(status) if status.success() => Ok(true),
+            Some(_) => {
+                let start = self.stderr.metadata()?.len().saturating_sub(16 * 1024);
+                self.stderr.seek(SeekFrom::Start(start))?;
+                let mut text = Vec::new();
+                self.stderr.read_to_end(&mut text)?;
+                anyhow::bail!("{}", error_message(&String::from_utf8_lossy(&text)))
+            }
+            None if self.started.elapsed() >= SCREENSHOT_TIMEOUT => anyhow::bail!("Screenshot timed out"),
+            None => Ok(false),
+        }
+    }
+}
+
+impl Drop for StillCapture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl Screenshot {
     pub fn standalone(settings: &Settings, panel: bool, path: PathBuf) -> Result<Self> {
         let exe = std::env::current_exe()?.with_file_name("framecorder");
-        let args = settings.recorder_args(panel);
-        let job = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
-            let output = Command::new(exe).args(args).arg("--screenshot").arg(path).output()?;
-            if !output.status.success() {
-                let text = String::from_utf8_lossy(&output.stderr);
-                anyhow::bail!("{}", error_message(&text));
-            }
-            Ok(())
-        })?;
-        Ok(Self::Standalone(job))
+        let mut command = Command::new(exe);
+        command.args(settings.recorder_args(panel)).arg("--screenshot").arg(path);
+        StillCapture::spawn(&mut command).map(Self::Standalone)
     }
 }
 
@@ -119,6 +155,10 @@ fn error_message(text: &str) -> String {
 }
 
 impl Recorder {
+    pub fn stale(&self, settings: &Settings, panel: bool) -> bool {
+        self.replay != settings.clipping() || self.args != settings.recorder_args(panel)
+    }
+
     pub fn start(settings: &Settings, panel: bool) -> Result<Self> {
         if let Ok(folder) = settings.folder() {
             super::settings::finish_leftovers(&folder);
@@ -406,6 +446,29 @@ mod tests {
         assert!(result.contains("try Record again"), "{result}");
         assert!(app.recording.is_none());
         assert_eq!(output.stdout, b"quit\n");
+    }
+
+    #[test]
+    fn standalone_screenshot_is_reaped_on_timeout_and_shutdown() {
+        for timeout in [true, false] {
+            let mut app = super::super::App::new(Settings::default(), false, false);
+            let mut job = StillCapture::spawn(Command::new("sleep").arg("60")).unwrap();
+            let pid = job.child.id() as libc::pid_t;
+            if timeout {
+                job.started -= SCREENSHOT_TIMEOUT;
+            }
+            app.screenshot = Some(Screenshot::Standalone(job));
+            app.check_screenshot();
+            if timeout {
+                assert!(app.screenshot.is_none());
+                assert_eq!(app.note, Some(("Screenshot timed out".into(), false)));
+            } else {
+                assert!(app.screenshot.is_some());
+                drop(app);
+            }
+            assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, -1);
+            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
+        }
     }
 
     #[test]

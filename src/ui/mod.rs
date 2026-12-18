@@ -49,6 +49,7 @@ const RESUME_DELAY: Duration = Duration::from_millis(350);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(600);
 const TICK_ACTIVE: Duration = Duration::from_millis(30);
+const TICK_KEYBIND: Duration = Duration::from_millis(100);
 const TICK_IDLE: Duration = Duration::from_millis(250);
 /// How often to look for settings a phone changed.
 const SETTINGS_EVERY: Duration = Duration::from_secs(1);
@@ -621,13 +622,17 @@ pub fn run() -> Result<()> {
 
         // The keybind needs quick polling to catch a press; otherwise idle slowly.
         let busy = tab_visible || app.recording.is_some() || app.toast_until.is_some()
-            || app.screenshot.is_some() || (input.is_some() && app.settings.onboarded);
-        std::thread::sleep(if busy { TICK_ACTIVE } else { TICK_IDLE });
+            || app.screenshot.is_some() || (input.is_some() && app.recorder.is_some());
+        std::thread::sleep(if busy {
+            TICK_ACTIVE
+        } else if input.is_some() && app.settings.onboarded {
+            TICK_KEYBIND
+        } else {
+            TICK_IDLE
+        });
     }
 
-    if let Some(Screenshot::Standalone(job)) = app.screenshot.take() {
-        let _ = job.join();
-    }
+    app.screenshot = None;
     if let Some(rec) = app.recorder.take() {
         log::info!("shutting down, finishing up the recorder");
         rec.finish();
@@ -1062,9 +1067,9 @@ impl App {
     }
 
     fn check_screenshot(&mut self) {
-        match &self.screenshot {
-            Some(Screenshot::Waiting) if !self.pause_for_tab() => {
-                if self.recorder.as_ref().is_some_and(Recorder::quitting) {
+        match &mut self.screenshot {
+            Some(Screenshot::Waiting) => {
+                if self.pause_for_tab() || self.recorder.as_ref().is_some_and(Recorder::quitting) {
                     return;
                 }
                 let result = self.settings.new_file("screenshots").and_then(|path| {
@@ -1080,14 +1085,11 @@ impl App {
                     Err(e) => self.screenshot_failed(format!("{e:#}")),
                 }
             }
-            Some(Screenshot::Standalone(job)) if job.is_finished() => {
-                let Some(Screenshot::Standalone(job)) = self.screenshot.take() else { return };
-                match job.join() {
-                    Ok(Ok(())) => self.screenshot_saved(),
-                    Ok(Err(e)) => self.screenshot_failed(format!("{e:#}")),
-                    Err(_) => self.screenshot_failed("Screenshot worker stopped".into()),
-                }
-            }
+            Some(Screenshot::Standalone(job)) => match job.poll() {
+                Ok(true) => self.screenshot_saved(),
+                Ok(false) => {}
+                Err(e) => self.screenshot_failed(format!("{e:#}")),
+            },
             Some(Screenshot::Saving) if self.recorder.is_none() => self.screenshot_failed("Recorder stopped".into()),
             _ => {}
         }
@@ -1142,7 +1144,7 @@ impl App {
         }
         let wanted = self.settings.clipping().is_some() || self.live_viewers > 0;
         if let Some(r) = &mut self.recorder {
-            let stale = r.replay != self.settings.clipping() || r.args != self.settings.recorder_args(self.unlocked);
+            let stale = r.stale(&self.settings, self.unlocked);
             if self.recording.is_none() && !matches!(self.screenshot, Some(Screenshot::Saving)) && !r.quitting() && (stale || !wanted) {
                 r.quit();
             }
@@ -1340,10 +1342,11 @@ impl App {
     fn prepare_recording(&mut self) -> std::result::Result<(), &'static str> {
         self.reload_settings();
         if let Some(r) = &mut self.recorder {
-            if r.replay != self.settings.clipping() || r.args != self.settings.recorder_args(self.unlocked) {
+            let stale = r.stale(&self.settings, self.unlocked);
+            if stale && !matches!(self.screenshot, Some(Screenshot::Saving)) {
                 r.quit();
             }
-            if r.quitting() {
+            if stale || r.quitting() {
                 return Err("applying your settings, try Record again in a moment");
             }
         }

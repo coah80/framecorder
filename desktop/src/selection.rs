@@ -314,7 +314,7 @@ impl FrameApp {
         self.selection.asking = false;
         if self.demo {
             let said = what(&picked);
-            self.clips = self.clips.iter().filter(|c| !self.selection.picked.contains(&c.key)).cloned().collect();
+            self.set_clips(self.clips.iter().filter(|c| !self.selection.picked.contains(&c.key)).cloned().collect());
             self.clear_selection(cx);
             self.toast(format!("moved {said} to {}", bin()), cx);
             return;
@@ -336,7 +336,7 @@ impl FrameApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(()) => {
-                        app.clips = app.clips.iter().filter(|c| !keys.contains(&c.key)).cloned().collect();
+                        app.set_clips(app.clips.iter().filter(|c| !keys.contains(&c.key)).cloned().collect());
                         app.clear_selection(cx);
                         app.toast(format!("moved {said} to {}", bin()), cx);
                     }

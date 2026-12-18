@@ -126,7 +126,7 @@ fn main() {
 
     // only one of us, the second launch just brings the first one up. this
     // comes before the engine starts, so the second copy never syncs anything
-    let state_dir = if demo.is_some() { std::env::temp_dir().join("framecorder-demo") } else { sync::state_dir() };
+    let state_dir = if demo.is_some() { demo::dir() } else { sync::state_dir() };
     let _ = std::fs::create_dir_all(&state_dir);
     let _lock = if demo.is_none() {
         match sync::single_instance(&state_dir, if after_update { Duration::from_secs(10) } else { Duration::ZERO }) {

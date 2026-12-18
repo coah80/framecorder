@@ -107,7 +107,7 @@ pub fn state_dir() -> PathBuf {
 /// its own, so nothing real is touched
 pub fn start(rt: tokio::runtime::Handle, demo: bool) -> Result<(Core, async_channel::Receiver<Msg>), String> {
     let (state_dir, default_dir, custom_folder, download_dir, require_existing, folder_error) = if demo {
-        let tmp = std::env::temp_dir().join("framecorder-demo");
+        let tmp = crate::demo::dir();
         let dl = tmp.join("clips");
         std::fs::create_dir_all(&tmp).map_err(|e| format!("can't use {}: {e}", tmp.display()))?;
         std::fs::create_dir_all(&dl).map_err(|e| format!("can't use {}: {e}", dl.display()))?;

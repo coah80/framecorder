@@ -49,14 +49,13 @@ import com.framecorder.app.ui.common.Chevron
 import com.framecorder.app.ui.common.FcIcons
 import com.framecorder.app.ui.common.FrameAvatar
 import com.framecorder.app.ui.common.GroupLabel
+import com.framecorder.app.ui.common.MEDIA_PERMISSION_WHY
 import com.framecorder.app.ui.common.SegmentRow
-import com.framecorder.app.ui.common.VIDEO_PERMISSION
-import com.framecorder.app.ui.common.VIDEO_PERMISSION_WHY
 import com.framecorder.app.ui.common.ago
 import com.framecorder.app.ui.common.canNotify
-import com.framecorder.app.ui.common.canSeeVideos
 import com.framecorder.app.ui.common.dotted
 import com.framecorder.app.ui.common.lastSync
+import com.framecorder.app.ui.common.missingMediaPermissions
 import com.framecorder.app.ui.common.openDiscord
 import com.framecorder.app.ui.common.stateText
 
@@ -72,11 +71,10 @@ fun SettingsScreen(hub: SyncHub, prefs: Prefs, appUpdate: AppUpdate, onFrame: (S
     val newer by appUpdate.newer.collectAsStateWithLifecycle()
     var notifications by remember { mutableStateOf(context.canNotify()) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifications = it }
-    var videos by remember { mutableStateOf(context.canSeeVideos()) }
-    val askVideos = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        videos = context.canSeeVideos()
-        // "don't ask again" means android won't show its dialog; its settings page still can
-        if (!granted && !videos && !shouldExplain(context)) openAppSettings(context)
+    var missingMedia by remember { mutableStateOf(context.missingMediaPermissions()) }
+    val askMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        missingMedia = context.missingMediaPermissions()
+        if (missingMedia.isNotEmpty() && !shouldExplain(context, missingMedia)) openAppSettings(context)
     }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -125,7 +123,7 @@ fun SettingsScreen(hub: SyncHub, prefs: Prefs, appUpdate: AppUpdate, onFrame: (S
             }
 
             item { GroupLabel("syncing") }
-            val syncRows = if (videos) 2 else 3
+            val syncRows = if (missingMedia.isEmpty()) 2 else 3
             item {
                 SegmentRow(
                     0, syncRows, "keep syncing in the background",
@@ -150,11 +148,11 @@ fun SettingsScreen(hub: SyncHub, prefs: Prefs, appUpdate: AppUpdate, onFrame: (S
                 )
             }
             // once it's allowed there's nothing left to do here
-            if (!videos) item {
+            if (missingMedia.isNotEmpty()) item {
                 SegmentRow(
-                    2, syncRows, "see videos saved before",
-                    subtitle = VIDEO_PERMISSION_WHY,
-                    onClick = { askVideos.launch(VIDEO_PERMISSION) },
+                    2, syncRows, "see files saved before",
+                    subtitle = MEDIA_PERMISSION_WHY,
+                    onClick = { askMedia.launch(missingMedia.toTypedArray()) },
                     trailing = { Text("turn on", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) },
                 )
             }
@@ -174,7 +172,7 @@ fun SettingsScreen(hub: SyncHub, prefs: Prefs, appUpdate: AppUpdate, onFrame: (S
             item {
                 SegmentRow(
                     0, 5, "saved to",
-                    subtitle = "Movies/framecorder · Pictures/Framecorder",
+                    subtitle = "Movies/framecorder · Pictures/framecorder",
                     leading = { Icon(FcIcons.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                 )
             }
@@ -228,9 +226,8 @@ private fun toggleBackground(context: Context, prefs: Prefs, on: Boolean, paired
     if (on && paired) SyncService.start(context) else SyncService.stop(context)
 }
 
-/** Whether android would still show its own dialog for the videos permission. */
-private fun shouldExplain(context: Context): Boolean =
-    (context as? Activity)?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, VIDEO_PERMISSION) } ?: true
+private fun shouldExplain(context: Context, permissions: List<String>): Boolean =
+    (context as? Activity)?.let { activity -> permissions.any { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) } } ?: true
 
 private fun openAppSettings(context: Context) {
     val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))

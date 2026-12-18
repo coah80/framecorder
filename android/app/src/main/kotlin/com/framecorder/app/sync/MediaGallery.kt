@@ -27,7 +27,7 @@ class MediaGallery(private val context: Context) : Gallery {
         try {
             val (collection, folder) = destination(name, subdir)
             val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ? AND " +
-                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
             val args = arrayOf(name, size.toString(), folder)
             val cursor = resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), selection, args, null)
                 ?: error("MediaStore couldn't check the saved files")
@@ -50,7 +50,7 @@ class MediaGallery(private val context: Context) : Gallery {
     private fun destination(name: String, subdir: String): Pair<Uri, String> {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         if (subdir == "screenshots" || mediaMime(name) == "image/png") {
-            return MediaStore.Images.Media.getContentUri(volume) to "${Environment.DIRECTORY_PICTURES}/Framecorder/"
+            return MediaStore.Images.Media.getContentUri(volume) to "${Environment.DIRECTORY_PICTURES}/framecorder/"
         }
         val folder = listOf(Environment.DIRECTORY_MOVIES, "framecorder", subdir).filter { it.isNotEmpty() }.joinToString("/", postfix = "/")
         return MediaStore.Video.Media.getContentUri(volume) to folder
