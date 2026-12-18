@@ -114,6 +114,7 @@ the snapdragon's hardware encoder (qcom iris) is driven directly through the v4l
 - the encoder's input queue takes the nv12 dmabufs the shader writes into, so the frame goes gpu → encoder without anyone copying it
 - hevc (default) or h264, 40 mbit/s by default, no b-frames, a keyframe every 2 seconds, and the profile, level and tier worked out from the resolution, fps and bitrate
 - starting a recording mid-session forces a keyframe, so the file doesn't open on a wait for the next one
+- if opening the encoder returns EBUSY, EAGAIN or EEXIST, the recorder retries every 200 ms for up to 2 seconds. that gives the driver time to close the previous session. if it still refuses, the recorder names the processes it can see holding the encoder open. if it finds none, it suggests restarting the headset.
 
 encoded packets come out of mmapped buffers and go off to the session thread. the capture loop itself never touches a file.
 

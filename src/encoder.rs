@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use v4l2r::bindings as v4l2;
 
 use crate::gpu::Nv12Layout;
@@ -228,14 +228,59 @@ pub fn find_device() -> Result<PathBuf> {
     bail!("no hardware video encoder found")
 }
 
+const OPEN_PATIENCE: Duration = Duration::from_secs(2);
+
+fn open_device(path: &Path) -> Result<File> {
+    let deadline = Instant::now() + OPEN_PATIENCE;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    loop {
+        match options.open(path) {
+            Ok(file) => return Ok(file),
+            Err(err) if matches!(err.raw_os_error(), Some(libc::EBUSY | libc::EAGAIN | libc::EEXIST)) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(refused_error(path, &err));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(200)));
+            }
+            Err(err) => return Err(err).with_context(|| format!("opening encoder {}", path.display())),
+        }
+    }
+}
+
+fn refused_error(path: &Path, err: &io::Error) -> anyhow::Error {
+    log::warn!("{} refused a new session: {err}", path.display());
+    let users = users_of(path);
+    if users.is_empty() {
+        anyhow!("The headset's video encoder won't start. Restart the headset and try again")
+    } else {
+        anyhow!("The video encoder is busy. Close {} and try again, or restart the headset", users.join(", "))
+    }
+}
+
+fn users_of(path: &Path) -> Vec<String> {
+    let Ok(node) = std::fs::canonicalize(path) else { return Vec::new() };
+    let mut deleted = node.as_os_str().to_owned();
+    deleted.push(" (deleted)");
+    let mut users = Vec::new();
+    let Ok(procs) = std::fs::read_dir("/proc") else { return users };
+    for proc in procs.flatten() {
+        let Ok(pid) = proc.file_name().to_string_lossy().parse::<u32>() else { continue };
+        if pid == std::process::id() { continue }
+        let Ok(fds) = std::fs::read_dir(proc.path().join("fd")) else { continue };
+        if fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t == node || t == deleted)) {
+            let name = std::fs::read_to_string(proc.path().join("comm")).unwrap_or_default();
+            let name = name.lines().next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("unknown");
+            users.push(format!("{name} (pid {pid})"));
+        }
+    }
+    users
+}
+
 impl Encoder {
     pub fn open(path: &Path, cfg: Config, output_buffers: u32) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path)
-            .with_context(|| format!("opening encoder {}", path.display()))?;
+        let file = open_device(path)?;
         let fd = file.as_raw_fd();
 
         unsafe {
