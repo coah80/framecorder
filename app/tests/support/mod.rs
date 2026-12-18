@@ -69,6 +69,9 @@ pub fn server_with_hook(
                 streams.push(tls);
             }
         }
+        for mut stream in streams {
+            let _ = stream.read(&mut [0]);
+        }
     });
     (addr, fp, rx, task)
 }

@@ -109,7 +109,8 @@ if it's taken another one is picked and written to info.json).
 | `GET /hello` | `{"name","version":1,"fingerprint"}` |
 | `POST /pair` `{"code","device_name"}` | `{"token","device_id"}`. 403 with a reason for a wrong/expired/missing code, 429 + `Retry-After` after 5 wrong codes in a minute (then even the right code waits) |
 | `DELETE /pair` | 204. Forgets the device identified by its bearer token |
-| `GET /update` | `{"installed","latest":string\|null,"available","updating"}`. An offline check still returns HTTP 200 with the installed version, current service state, and `error` |
+| `GET /update` | `{"installed","latest":string\|null,"available","updating","channel":"release"\|"nightly"}` (older versions omit `channel`). An offline check still returns HTTP 200 with the installed version, current service state, and `error` |
+| `POST /update/channel` | Set `{"channel":"release"}` or `{"channel":"nightly"}` and start updating. Returns 202 with `started` and `channel`, 400 for invalid input or 500 on failure |
 | `POST /update` | Starts the update service. 202 with `{"started":true}`, or 500 with `error` if it cannot start |
 | `GET /clips` | `[{"id","kind":"clip"\|"recording"\|"screenshot","name","size","duration_s"\|null,"created"}]`, newest first. `id` is `c-<stem>` / `r-<stem>` / `s-<stem>` (hex after `~` for odd names), URL-safe and stable |
 | `GET\|HEAD /clips/{id}/file` | the file. `Range: bytes=` (single range, open-ended and suffix too) gets a 206 with `Content-Range`; unsatisfiable gets 416. `ETag` + `If-Range` supported. `Content-Type: video/mp4` for video or `image/png` for screenshots |

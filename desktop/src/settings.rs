@@ -2,12 +2,14 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString};
 
-use crate::app::{status_color, status_text, FolderKind, FrameApp, Page};
+use crate::app::{status_color, status_text, DesktopUpdate, FolderKind, FrameApp, Page};
+use crate::prefs::Channel;
+use crate::selfupdate;
 use crate::sidebar::short_path;
 use crate::{format, sync};
 use crate::theme::{self, a, c};
 use crate::widgets::{card, danger, data, destructive, dot, icon, label, outline, switch, title};
-use framecorder_app_lib::core::engine::Status;
+use framecorder_app_lib::core::engine::{State, Status};
 
 fn row(first: bool) -> Div {
     div()
@@ -88,6 +90,22 @@ fn confirm(app: &FrameApp, s: &Status, cx: &mut Context<FrameApp>) -> impl IntoE
         )
 }
 
+fn channels(frame: Option<&str>, picked: &str, enabled: bool, menu: Option<&str>, cx: &mut Context<FrameApp>) -> Div {
+    let choices = [Channel::Release, Channel::Nightly];
+    let labels = choices.map(|ch| SharedString::from(ch.as_str()));
+    let selected = choices.iter().position(|ch| ch.as_str() == picked);
+    let key = format!("channel-{}", frame.unwrap_or("desktop"));
+    let fp = frame.map(str::to_owned);
+    crate::widgets::dropdown(key, &labels, selected, enabled, menu, move |app, i, cx| {
+        match &fp {
+            Some(fp) => app.set_frame_channel(fp.clone(), choices[i], cx),
+            None => app.set_channel(choices[i], cx),
+        }
+    }, cx)
+    .flex_none()
+    .w(px(124.))
+}
+
 pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElement {
     let frames: Vec<AnyElement> = app
         .statuses
@@ -98,21 +116,23 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
             let ip = s.addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&s.addr).to_string();
             let mut sub = vec![status_text(s).to_string(), ip];
             if let Some(u) = &s.update {
-                sub.push(format!("framecorder {}", u.installed));
+                sub.push(format!("framecorder {}", selfupdate::display_version(&u.installed)));
             }
             if let Some(t) = sync::last_sync(&app.clips, &s.fingerprint) {
                 sub.push(format!("synced {}", format::ago(t)));
             }
             let asking = app.unpairing.as_deref() == Some(s.fingerprint.as_str());
-            let line = row(i == 0).child(dot(status_color(s), false)).child(text(s.name.clone(), sub.join(" · "))).when(
-                !asking,
-                |d| {
+            let channel = s.update.as_ref().and_then(|u| u.channel.as_deref()).filter(|_| s.state == State::Connected && !asking);
+            let line = row(i == 0)
+                .child(dot(status_color(s), false))
+                .child(text(s.name.clone(), sub.join(" · ")))
+                .when_some(channel, |d, ch| d.child(channels(Some(&fp), ch, !app.updating(s), app.menu.as_deref(), cx)))
+                .when(!asking, |d| {
                     d.child(
                         danger(SharedString::from(format!("unpair-{fp}")), "unpair")
                             .on_click(cx.listener(move |app, _, window, cx| app.ask_unpair(fp.clone(), window, cx))),
                     )
-                },
-            );
+                });
             if asking {
                 div().flex().flex_col().child(line).child(confirm(app, s, cx)).into_any_element()
             } else {
@@ -174,6 +194,11 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                 )
                 .child(
                     row(false)
+                        .child(name("build branch"))
+                        .child(channels(None, app.channel.as_str(), !matches!(app.desktop, DesktopUpdate::Downloading { .. }), app.menu.as_deref(), cx)),
+                )
+                .child(
+                    row(false)
                         .child(text("anonymous stats", "once a day: this app's version, system, how it's set up and how many files it synced. nothing about you or your videos"))
                         .child(switch("stats", app.stats).on_click(cx.listener(|app, _, _, cx| app.set_stats(!app.stats, cx)))),
                 )
@@ -184,7 +209,7 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                         .child(name("quit framecorder"))
                         .child(outline("quit", "quit").on_click(cx.listener(|app, _, _, cx| app.quit(cx)))),
                 )
-                .child(row(false).child(name(format!("framecorder {}", env!("CARGO_PKG_VERSION"))))),
+                .child(row(false).child(name(format!("framecorder {}", selfupdate::display_version(&selfupdate::current_version()))))),
         ))
 }
 

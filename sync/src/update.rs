@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::channel::Channel;
 use crate::devices::Devices;
 
 const CHECK_FOR: Duration = Duration::from_secs(10 * 60);
@@ -14,6 +15,7 @@ const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/framecorder_2dupdate_2es
 
 struct Checked {
     at: Instant,
+    channel: Option<Channel>,
     checksum: Option<Vec<u8>>,
     status: Value,
 }
@@ -57,7 +59,8 @@ impl Updates {
         let mut state = self.state.lock().unwrap();
         let updating = self.service_status(&mut state);
         let checksum = std::fs::read(self.home.join(".local/share/framecorder/installed.sha256")).ok();
-        let fresh = state.checked.as_ref().filter(|c| c.at.elapsed() < CHECK_FOR && c.checksum == checksum);
+        let channel = Channel::read(&self.home).ok();
+        let fresh = state.checked.as_ref().filter(|c| c.at.elapsed() < CHECK_FOR && c.checksum == checksum && c.channel == channel);
         let mut status = match fresh {
             Some(c) if !updating => c.status.clone(),
             _ => {
@@ -65,11 +68,12 @@ impl Updates {
                 match self.check() {
                     Ok(status) => {
                         if !updating {
-                            state.checked = Some(Checked { at: Instant::now(), checksum, status: status.clone() });
+                            state.checked = Some(Checked { at: Instant::now(), checksum, channel, status: status.clone() });
                         }
                         status
                     }
                     Err(error) => json!({
+                        "channel": channel.map(Channel::as_str),
                         "installed": self.installed_version(), "latest": null, "available": false, "error": error,
                     }),
                 }
@@ -77,6 +81,18 @@ impl Updates {
         };
         status["updating"] = updating.into();
         status
+    }
+
+    pub fn set_channel(&self, channel: &str) -> Result<(), String> {
+        let channel = Channel::parse(channel).ok_or("choose release or nightly")?;
+        let out = Command::new(self.home.join(".local/bin/framecorder-setup"))
+            .args(["--channel", channel.as_str()])
+            .output()
+            .map_err(|e| format!("couldn't change the update channel: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("couldn't change the update channel: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        self.start()
     }
 
     pub fn start(&self) -> Result<(), String> {
@@ -336,9 +352,27 @@ mod tests {
     }
 
     #[test]
+    fn channel_changes_go_through_setup_before_the_tracked_update() {
+        let (dir, updates) = setup();
+        let home = dir.path();
+        let bin = home.join(".local/bin");
+        script(&bin.join("framecorder-setup"), "#!/bin/sh\nprintf '%s' \"$*\" > \"$(dirname \"$0\")/args\"\n");
+        assert!(updates.set_channel("other").is_err());
+        assert!(!bin.join("args").exists());
+        updates.set_channel("nightly").unwrap();
+        assert_eq!(std::fs::read_to_string(bin.join("args")).unwrap(), "--channel nightly");
+        assert!(State::load(&home.join("update.json")).requested);
+        assert_eq!(clients(home)["update"]["state"], "updating");
+    }
+
+    #[test]
     fn offline_checks_keep_the_installed_version_and_actual_service_state() {
         let (dir, updates) = setup();
         std::fs::write(dir.path().join(".local/bin/fail"), "").unwrap();
+        assert!(updates.set_channel("release").is_err());
+        assert!(!updates.state.lock().unwrap().requested);
+        assert_eq!(updates.status()["channel"], "release");
+        std::fs::write(dir.path().join(crate::channel::SOURCE), "dev-build").unwrap();
         for active in [true, false] {
             std::fs::write(
                 dir.path().join("service"),
@@ -348,6 +382,7 @@ mod tests {
             let status = updates.status();
             assert_eq!(status["installed"], "0.2.0");
             assert_eq!(status["updating"], active);
+            assert_eq!(status["channel"], "nightly");
             assert_eq!(status["available"], false);
             assert!(status["latest"].is_null());
             assert!(status["error"].as_str().unwrap().contains("offline"));

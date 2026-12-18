@@ -17,6 +17,7 @@ use gpui::{
     SystemNotification, SystemNotificationAction, SystemNotificationResponse, Task, Window,
 };
 
+use crate::prefs::Channel;
 use crate::remote::Live;
 use crate::selection::Selection;
 use crate::selfupdate::{self, Release};
@@ -166,13 +167,15 @@ pub struct FrameApp {
     pub tray: Option<Tray>,
     told_about_tray: bool,
     pub desktop: DesktopUpdate,
+    pub channel: Channel,
+    desktop_check: Option<Task<()>>,
     pub thumbs: HashMap<String, Thumb>,
     /// ffmpeg's installed, for thumbnails and the live picture
     pub ffmpeg: bool,
     pub report: report::State,
     pub live_view: live::View,
     /// which list is open on the frame page, by its name ("mic", "folder")
-    pub menu: Option<&'static str>,
+    pub menu: Option<SharedString>,
     pub picking_folder: Option<FolderKind>,
     pub folder_pick_error: [Option<String>; 2],
     folder_gen: u64,
@@ -199,18 +202,8 @@ impl FrameApp {
                 });
             }));
             tasks.push(cx.spawn(async move |this, cx| loop {
-                let found = cx.background_executor().spawn(async { selfupdate::check() }).await;
-                match found {
-                    Ok(Some(rel)) => {
-                        let _ = this.update(cx, |app, cx| {
-                            if matches!(app.desktop, DesktopUpdate::None) {
-                                app.desktop = DesktopUpdate::Available(rel);
-                                cx.notify();
-                            }
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(e) => log::info!("couldn't check for a desktop update: {e}"),
+                if this.update(cx, |app, cx| app.check_desktop(false, cx)).is_err() {
+                    break;
                 }
                 cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;
             }));
@@ -297,6 +290,8 @@ impl FrameApp {
             tray: None,
             told_about_tray: false,
             desktop: DesktopUpdate::None,
+            channel: prefs.channel.unwrap_or_else(selfupdate::default_channel),
+            desktop_check: None,
             thumbs: HashMap::new(),
             ffmpeg: false,
             report: report::State::new(cx.focus_handle()),
@@ -514,6 +509,7 @@ impl FrameApp {
     }
 
     pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.menu = None;
         if page == Page::Pair {
             self.open_pair(None, cx);
         } else {
@@ -709,6 +705,7 @@ impl FrameApp {
             return true;
         }
         let p = prefs::Prefs {
+            channel: (self.channel != selfupdate::default_channel()).then_some(self.channel),
             background: self.background,
             grid: self.grid,
             notify: self.notify,
@@ -865,15 +862,76 @@ impl FrameApp {
         cx.notify();
     }
 
-    /// has a frame install its framecorder update
-    pub fn update_frame(&mut self, fingerprint: String, cx: &mut Context<Self>) {
+    pub fn set_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
+        if self.channel == channel || matches!(self.desktop, DesktopUpdate::Downloading { .. }) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.channel, channel);
+        if !self.save_prefs(cx) {
+            self.channel = old;
+            return;
+        }
+        if let DesktopUpdate::Ready(path) = &self.desktop {
+            let _ = std::fs::remove_file(path);
+        }
+        self.desktop = DesktopUpdate::None;
+        if !self.demo {
+            self.check_desktop(true, cx);
+        }
+        cx.notify();
+    }
+
+    fn check_desktop(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let channel = self.channel;
+        let job = cx.background_executor().spawn(async move { selfupdate::check(channel) });
+        self.desktop_check = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.channel != channel || !matches!(app.desktop, DesktopUpdate::None | DesktopUpdate::Available(_)) {
+                    return;
+                }
+                match result {
+                    Ok(Some(rel)) => {
+                        app.desktop = DesktopUpdate::Available(rel);
+                        cx.notify();
+                    }
+                    Ok(None) if manual => app.toast("already up to date", cx),
+                    Ok(None) => {}
+                    Err(e) if manual => app.toast(format!("couldn't check for updates: {e}"), cx),
+                    Err(e) => log::info!("couldn't check for a desktop update: {e}"),
+                }
+            });
+        }));
+    }
+
+    pub fn updating(&self, status: &Status) -> bool {
+        self.frame_updating.contains(&status.fingerprint) || status.update.as_ref().is_some_and(|u| u.updating)
+    }
+
+    pub fn set_frame_channel(&mut self, fingerprint: String, channel: Channel, cx: &mut Context<Self>) {
+        if self.demo {
+            if let Some(update) = self.statuses.iter_mut().find(|s| s.fingerprint == fingerprint).and_then(|s| s.update.as_mut()) {
+                update.channel = Some(channel.as_str().into());
+            }
+            cx.notify();
+            return;
+        }
+        self.update_frame(fingerprint, Some(channel), cx);
+    }
+
+    pub fn update_frame(&mut self, fingerprint: String, channel: Option<Channel>, cx: &mut Context<Self>) {
         self.frame_updating.insert(fingerprint.clone());
         cx.notify();
         if self.demo {
             return;
         }
         let (engine, fp) = (self.core.engine.clone(), fingerprint.clone());
-        let job = self.core.rt.spawn(async move { engine.start_update(&fp).await });
+        let job = self.core.rt.spawn(async move {
+            match channel {
+                Some(channel) => engine.set_update_channel(&fp, channel.as_str()).await,
+                None => engine.start_update(&fp).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let res = job.await.unwrap_or_else(|e| Err(e.to_string()));
             if let Err(e) = res {

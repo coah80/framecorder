@@ -271,7 +271,7 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
 }
 
 @Composable
-private fun Group(index: Int, count: Int, label: String, content: @Composable () -> Unit) {
+internal fun Group(index: Int, count: Int, label: String, content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -287,7 +287,7 @@ private fun Group(index: Int, count: Int, label: String, content: @Composable ()
 
 /** A connected button group with one picked. [lines] lets a long label wrap instead of being cut. */
 @Composable
-private fun <T> Choices(
+internal fun <T> Choices(
     options: List<Pair<T, String>>,
     picked: T,
     enabled: Boolean,
@@ -331,7 +331,7 @@ private fun <T> Choices(
 
 /** A pick from a list that can run long, like the headset's mics: the pick in a field that opens the list. With nothing else to pick the field just shows the value. */
 @Composable
-private fun Dropdown(options: List<Pair<String, String>>, picked: String, enabled: Boolean, onPick: (String) -> Unit) {
+internal fun Dropdown(options: List<Pair<String, String>>, picked: String, enabled: Boolean, onPick: (String) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     var width by remember { mutableIntStateOf(0) }
     val label = options.firstOrNull { it.first == picked }?.second ?: "not connected"

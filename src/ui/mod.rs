@@ -238,7 +238,8 @@ struct App {
     /// on its own, looked up when settings open.
     autostart: bool,
     auto_update: bool,
-    /// The list of mics is open.
+    channel: crate::setup::Channel,
+    channel_menu: bool,
     mic_menu: bool,
     /// Drives to record to, looked up while the files settings are open.
     drives: Vec<crate::folder::Drive>,
@@ -281,7 +282,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         "clips" => Screen::Settings(Section::Clips),
         "shortcuts" => Screen::Settings(Section::Shortcuts),
         "files" | "files-menu" | "files-sd" | "files-gone" => Screen::Settings(Section::Files),
-        "general" | "general-off" => Screen::Settings(Section::General),
+        "general" | "general-off" | "general-nightly" | "general-channel-menu" => Screen::Settings(Section::General),
         "sync" | "pair" | "sync-live" | "long-name" | "many" | "many-2" | "sync-off" => Screen::Settings(Section::Sync),
         "setup-shape" | "setup-locked-out" | "setup-both-eyes" => Screen::Onboarding(Step::Shape),
         "setup-quality" => Screen::Onboarding(Step::Quality),
@@ -354,6 +355,12 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         report,
         autostart: state != "general-off",
         auto_update: state != "general-off",
+        channel: if state == "general-nightly" {
+            crate::setup::Channel::Nightly
+        } else {
+            crate::setup::Channel::Release
+        },
+        channel_menu: state == "general-channel-menu",
         mic_menu: state == "audio-mic-menu",
         drives: &drives,
         folder_menu: state == "files-menu",
@@ -708,6 +715,8 @@ impl App {
             keyboard: None,
             autostart: true,
             auto_update: true,
+            channel: crate::setup::channel(),
+            channel_menu: false,
             mic_menu: false,
             drives: Vec::new(),
             drives_checked: None,
@@ -759,10 +768,12 @@ impl App {
         // any tap closes the lists, picking from one included
         let menu = std::mem::take(&mut self.mic_menu);
         let folders = std::mem::take(&mut self.folder_menu);
+        let channels = std::mem::take(&mut self.channel_menu);
         let s = &mut self.settings;
         match action {
             Action::MicMenu => return self.mic_menu = !menu,
             Action::FolderMenu => return self.folder_menu = !folders,
+            Action::ChannelMenu => return self.channel_menu = !channels,
             Action::Folder(i) => {
                 let Some(picked) = folder_choice(&self.drives, i) else { return };
                 s.folder = picked;
@@ -797,6 +808,24 @@ impl App {
                 } else {
                     self.note = Some(("Couldn't change that, try again".into(), false));
                 }
+                return;
+            }
+            Action::Channel(next) => {
+                use crate::setup::Channel;
+                if next == self.channel {
+                    return;
+                }
+                self.note = Some(match crate::setup::set_channel(next, true) {
+                    Ok(()) => {
+                        self.channel = next;
+                        let message = if next == Channel::Nightly { "Switched to nightly — updating" } else { "Switched to releases — updating" };
+                        (message.into(), true)
+                    }
+                    Err(e) => {
+                        self.channel = crate::setup::channel();
+                        (format!("Couldn't switch updates: {e}"), false)
+                    }
+                });
                 return;
             }
             Action::AutoUpdate => {
@@ -1420,6 +1449,7 @@ impl App {
 
     fn go(&mut self, screen: Screen) {
         self.mic_menu = false;
+        self.channel_menu = false;
         // Leaving the pairing screen takes the code back.
         if !matches!(screen, Screen::Settings(Section::Sync) | Screen::Onboarding(Step::Sync)) {
             self.sync.stop_pairing();
@@ -1427,6 +1457,7 @@ impl App {
         if screen == Screen::Settings(Section::General) {
             self.autostart = crate::setup::autostart();
             self.auto_update = crate::setup::auto_update();
+            self.channel = crate::setup::channel();
         }
         if matches!(screen, Screen::Settings(Section::General | Section::Sync)) {
             self.sync.on = crate::setup::sync_on();
@@ -1627,6 +1658,8 @@ impl App {
             report,
             autostart: self.autostart,
             auto_update: self.auto_update,
+            channel: self.channel,
+            channel_menu: self.channel_menu,
             mic_menu: self.mic_menu,
             drives: &self.drives,
             folder_menu: self.folder_menu,

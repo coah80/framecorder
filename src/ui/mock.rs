@@ -47,6 +47,8 @@ struct Mock {
     free: u64,
     autostart: bool,
     auto_update: bool,
+    channel: crate::setup::Channel,
+    channel_menu: bool,
     mic_menu: bool,
     folder_menu: bool,
     drives: Vec<crate::folder::Drive>,
@@ -96,6 +98,8 @@ impl Mock {
             free: if start == "low-space" { 1_400_000_000 } else { 128_400_000_000 },
             autostart: true,
             auto_update: true,
+            channel: crate::setup::Channel::Release,
+            channel_menu: false,
             mic_menu: false,
             folder_menu: false,
             drives: super::sample_drives(),
@@ -134,10 +138,12 @@ impl Mock {
         self.version += 1;
         let menu = std::mem::take(&mut self.mic_menu);
         let folders = std::mem::take(&mut self.folder_menu);
+        let channels = std::mem::take(&mut self.channel_menu);
         let s = &mut self.settings;
         match action {
             Action::MicMenu => self.mic_menu = !menu,
             Action::FolderMenu => self.folder_menu = !folders,
+            Action::ChannelMenu => self.channel_menu = !channels,
             Action::Folder(i) => {
                 if let Some(folder) = super::folder_choice(&self.drives, i) {
                     s.folder = folder;
@@ -153,6 +159,7 @@ impl Mock {
             }
             Action::Send => self.report = Report::Sending(Instant::now()),
             Action::Autostart => self.autostart = !self.autostart,
+            Action::Channel(next) => self.channel = next,
             Action::AutoUpdate => self.auto_update = !self.auto_update,
             Action::Sync => {
                 self.sync_on = !self.sync_on;
@@ -221,6 +228,7 @@ impl Mock {
 
     fn go(&mut self, screen: Screen) {
         self.screen = screen;
+        self.channel_menu = false;
         self.pairing = None;
         self.typing = false;
         if screen == Screen::Report && matches!(self.report, Report::Sent) {
@@ -297,6 +305,8 @@ impl Mock {
             free: Some(self.free),
             autostart: self.autostart,
             auto_update: self.auto_update,
+            channel: self.channel,
+            channel_menu: self.channel_menu,
             mic_menu: self.mic_menu,
             drives: &self.drives,
             folder_menu: self.folder_menu,

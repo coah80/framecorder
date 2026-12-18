@@ -1,6 +1,8 @@
 //! framecorder-sync: serves finished recordings and clips to paired devices
 //! on the same Wi-Fi. See README.md for the protocol.
 
+#[path = "../../src/channel.rs"]
+mod channel;
 mod config;
 mod devices;
 mod events;

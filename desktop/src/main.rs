@@ -51,7 +51,7 @@ usage:
   framecorder-desktop --minimized      start in the tray, if it's set to keep running
   framecorder-desktop --demo <screen>  made up frames and clips, nothing syncs.
                                        screens: clips, screenshots, lightbox, screenshots-empty, list, clips-selecting, list-selecting, syncing, unreachable, pair, settings,
-                                       settings-screenshots, settings-folder, settings-folder-missing, settings-folder-error, folder-missing, frame,
+                                       settings-nightly, settings-channel-menu, settings-screenshots, settings-folder, settings-folder-missing, settings-folder-error, folder-missing, frame,
                                        frame-recording, frame-paused, frame-old, frame-closed, frame-unreachable, frame-syncing,
                                        frame-eye, frame-blended, frame-no-blend, frame-locked, frame-mics, frame-folders, check, live,
                                        live-connecting, live-on, live-fullscreen, live-error, live-old, live-no-ffmpeg, report,

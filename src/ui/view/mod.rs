@@ -131,6 +131,8 @@ pub enum Action {
     Autostart,
     Sync,
     AutoUpdate,
+    ChannelMenu,
+    Channel(crate::setup::Channel),
 }
 
 pub enum Status {
@@ -186,6 +188,8 @@ pub struct Model<'a> {
     /// Whether the tab starts with SteamVR.
     pub autostart: bool,
     pub auto_update: bool,
+    pub channel: crate::setup::Channel,
+    pub channel_menu: bool,
 }
 
 impl Model<'_> {
@@ -281,6 +285,9 @@ pub fn draw(canvas: &mut Canvas, fonts: &mut Fonts, m: &Model) -> Vec<Hit> {
     }
     if m.screen == Screen::Settings(Section::Files) {
         settings::folder_menu(canvas, fonts, m, &mut hits);
+    }
+    if m.screen == Screen::Settings(Section::General) {
+        settings::channel_menu(canvas, fonts, m, &mut hits);
     }
     hits
 }

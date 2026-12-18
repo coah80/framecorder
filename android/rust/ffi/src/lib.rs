@@ -65,6 +65,7 @@ impl From<engine::State> for FrameState {
 /// What the Frame says about its own framecorder updates.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FrameUpdate {
+    pub channel: Option<String>,
     /// The version on the Frame.
     pub installed: String,
     /// The newest one, when the release says (older ones didn't).
@@ -77,7 +78,7 @@ pub struct FrameUpdate {
 
 impl From<&api::UpdateStatus> for FrameUpdate {
     fn from(u: &api::UpdateStatus) -> Self {
-        Self { installed: u.installed.clone(), latest: u.latest.clone(), available: u.available, updating: u.updating }
+        Self { channel: u.channel.clone(), installed: u.installed.clone(), latest: u.latest.clone(), available: u.available, updating: u.updating }
     }
 }
 
@@ -810,6 +811,12 @@ impl Core {
     pub async fn start_update(&self, fingerprint: String) -> Result<(), CoreError> {
         let engine = self.engine.clone();
         self.on_rt(async move { engine.start_update(&fingerprint).await }).await??;
+        Ok(())
+    }
+
+    pub async fn set_update_channel(&self, fingerprint: String, channel: String) -> Result<(), CoreError> {
+        let engine = self.engine.clone();
+        self.on_rt(async move { engine.set_update_channel(&fingerprint, &channel).await }).await??;
         Ok(())
     }
 

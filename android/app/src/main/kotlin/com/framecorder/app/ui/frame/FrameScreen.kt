@@ -182,11 +182,11 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
 
     val askedToUpdate by hub.updating.collectAsStateWithLifecycle()
     val updating = frame.fingerprint in askedToUpdate || frame.update?.updating == true
-    fun update() {
+    fun update(channel: String? = null) {
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         scope.launch {
             try {
-                hub.startUpdate(frame.fingerprint)
+                hub.startUpdate(frame.fingerprint, channel)
             } catch (e: CoreException) {
                 haptics.performHapticFeedback(HapticFeedbackType.Reject)
                 Toast.makeText(context, "the frame couldn't start its update: ${e.reason()}", Toast.LENGTH_LONG).show()
@@ -259,7 +259,7 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
             }
             item(key = "update") {
                 // only offered while it's in touch; what it said before a drop is stale
-                FrameUpdateCard(frame.update?.takeIf { connected }, updating, onUpdate = ::update)
+                FrameUpdateCard(frame.update?.takeIf { connected }, updating, onUpdate = { update() })
             }
             item {
                 Remote(
@@ -278,6 +278,14 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
             item { NextRecording(recording, recordingNote, blend = remote?.state?.liveViewers != null, ::change) }
             item { OnThisPhone(clips.filter { it.host == frame.fingerprint }) }
             item { GroupLabel("this frame") }
+            frame.update?.channel?.takeIf { connected }?.let { channel ->
+                item(key = "update-channel") {
+                    Group(0, 1, "build branch") {
+                        Dropdown(listOf("release" to "release", "nightly" to "nightly"), channel, !updating) { update(it) }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
             item {
                 SegmentRow(
                     0, 4, "connection check",

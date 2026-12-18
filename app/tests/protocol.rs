@@ -42,6 +42,26 @@ async fn identity_partial_settings_and_unpair_use_the_wire_contract() {
     assert!(requests[6].line.starts_with("DELETE /pair "));
 }
 
+#[tokio::test]
+async fn update_channels_are_optional_and_switch_over_the_paired_connection() {
+    let (addr, fp, rx, task) = support::server(vec![
+        (200, "application/json", json!({"installed":"0.2.1","available":false}).to_string()),
+        (202, "application/json", json!({"started":true,"channel":"nightly"}).to_string()),
+        (200, "application/json", json!({"installed":"0.2.1","available":true,"channel":"nightly","updating":true}).to_string()),
+    ]);
+    let client = Client::pinned(&addr, &fp, "desktop/test").unwrap().with_token("token");
+    assert_eq!(client.update_status().await.unwrap().unwrap().channel, None);
+    client.set_update_channel("nightly").await.unwrap();
+    let status = client.update_status().await.unwrap().unwrap();
+    assert_eq!(status.channel.as_deref(), Some("nightly"));
+    assert!(status.updating);
+    task.join().unwrap();
+    let req = rx.try_iter().nth(1).unwrap();
+    assert!(req.line.starts_with("POST /update/channel "));
+    assert!(req.headers.iter().any(|h| h == "authorization: bearer token"));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&req.body).unwrap(), json!({"channel":"nightly"}));
+}
+
 #[test]
 fn older_recording_settings_keep_unknown_capabilities_optional() {
     let old = r#"{"shape":"wide","quality":"standard","fps":"auto","game_audio":true,"mic":true,"clips":false,"clip":30}"#;

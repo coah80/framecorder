@@ -54,7 +54,7 @@ Everything here is a good default, not a law. A maintainer's call in the moment 
 - **unlocked**: the helper is installed, root owned, with its permission.
 - **clip**: the last N seconds, from the replay buffer. **recording**: started and stopped by hand.
 - **sync service**: `framecorder-sync` on the headset. **app**: the desktop or Android client that pairs with it. **paired device**: a client holding a token.
-- **release**: a `v*` GitHub release from `main`, what the site serves. **dev build**: the `dev-build` prerelease, from `dev`.
+- **release**: a `v*` GitHub release from `main`, what the site serves. **dev build**: the nightly prerelease tagged `dev-build`, from `dev`.
 - **cant**: the Frame's displays are rotated (~10.7° roll each way, ~5° yaw and pitch). The recorder undoes it.
 
 ## The five ways to hurt yourself
@@ -156,18 +156,11 @@ A regression test has to fail on the code before the fix, for the right reason. 
 
 ## Shipping
 
-**Dev build.** Puts `dev` up as the `dev-build` prerelease, signed (needs `gh`, `bun`, the release key, and the headset over ssh as `FRAME`, `frame` by default):
+**Nightly builds.** `nightly.yml` checks `dev` at 06:00 UTC and skips commits already on `dev-build`. GitHub schedules it once the workflow is on the default branch. For a fresh build, run `gh workflow run nightly.yml --ref dev`. Both nightly and release builds use the desktop matrix in `desktop.yml`.
 
-```sh
-packaging/dev.sh
-```
+Review the successful run before publishing. Run `packaging/nightly.sh` locally with `gh`, `jq` and the release key. It signs the headset and desktop downloads and publishes them with the installer to the `dev-build` prerelease. Use `--force` to republish the same commit. Keep the key out of Actions.
 
-Install it on a headset, in Konsole (desktop mode) or over ssh. That headset then takes its updates from the dev build too, until the normal install command is run again:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/coah80/framecorder/dev/site/install | FRAMECORDER_DL=https://github.com/coah80/framecorder/releases/download/dev-build sh
-curl -fsSL https://framecorder.coah80.com/install | sh     # back to releases
-```
+Switch the headset in Settings → General → Build branch, on desktop under Settings → Frames, or on Android in the Frame tab. Pick Release to return to releases. The desktop app has a separate Build branch dropdown in Settings → This computer.
 
 **Release** (only when a maintainer says so):
 

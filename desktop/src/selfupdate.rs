@@ -11,15 +11,33 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use crate::prefs::Channel;
+pub use signed::current_version;
 
 #[allow(dead_code)]
 #[path = "../../src/signed.rs"]
 mod signed;
 
-const LATEST: &str = "https://api.github.com/repos/coah80/framecorder/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/coah80/framecorder/releases";
+
+pub fn is_nightly() -> bool {
+    signed::nightly_id().is_some()
+}
+
+pub fn default_channel() -> Channel {
+    if is_nightly() { Channel::Nightly } else { Channel::Release }
+}
+
+pub fn display_version(version: &str) -> String {
+    match version.split_once("-nightly.") {
+        Some((base, id)) => format!("{base} · nightly ({})", id.rsplit('.').next().unwrap_or(id)),
+        None => version.to_string(),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Release {
+    pub nightly: bool,
     pub version: String,
     /// where this platform's build is, and its size
     pub url: String,
@@ -53,12 +71,16 @@ fn asset_name() -> Option<&'static str> {
     }
 }
 
-fn parse(v: &str) -> Vec<u64> {
-    v.trim_start_matches('v').split(['.', '-']).map_while(|p| p.parse().ok()).collect()
+pub fn newer(latest: &str, current: &str) -> bool {
+    !signed::at_least(current, latest)
 }
 
-pub fn newer(latest: &str, current: &str) -> bool {
-    parse(latest) > parse(current)
+fn offer(channel: Channel, version: &str, current: &str) -> bool {
+    let nightly = signed::nightly_date(current).is_some();
+    match channel {
+        Channel::Release => nightly || newer(version, current),
+        Channel::Nightly => !nightly || (version != current && signed::at_least(version, current)),
+    }
 }
 
 /// the system's own root certificates, so this works behind a proxy that
@@ -69,7 +91,7 @@ fn agent() -> ureq::Agent {
 }
 
 /// whether there's a newer desktop app than this one. blocking
-pub fn check() -> Result<Option<Release>, String> {
+pub fn check(channel: Channel) -> Result<Option<Release>, String> {
     // a linux build that isn't an AppImage is someone's own, it has nothing to swap
     if cfg!(target_os = "linux") && crate::appimage::file().is_none() {
         return Ok(None);
@@ -79,8 +101,10 @@ pub fn check() -> Result<Option<Release>, String> {
     if bundle().is_none() {
         return Ok(None);
     }
+    let nightly = channel == Channel::Nightly;
+    let path = if nightly { "tags/dev-build" } else { "latest" };
     let rel: GhRelease = agent()
-        .get(LATEST)
+        .get(format!("{RELEASES}/{path}"))
         .header("User-Agent", "framecorder-desktop")
         .header("Accept", "application/vnd.github+json")
         .call()
@@ -88,16 +112,22 @@ pub fn check() -> Result<Option<Release>, String> {
         .body_mut()
         .read_json()
         .map_err(|e| e.to_string())?;
-    if !newer(&rel.tag_name, env!("CARGO_PKG_VERSION")) {
-        return Ok(None);
-    }
     // a release without a build of this app for here has nothing to offer
     let url = |name: String| rel.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
     let Some(name) = asset_name() else { return Ok(None) };
     let (Some(listing), Some(signature)) = (url(format!("{name}.sha256")), url(format!("{name}.sig"))) else { return Ok(None) };
     let Some(asset) = rel.assets.iter().find(|a| a.name == name) else { return Ok(None) };
+    let version = if nightly {
+        ours(&text(&listing)?, &text(&signature)?, &signed::KEYS, name, true, None)?.version
+    } else {
+        rel.tag_name.trim_start_matches('v').to_string()
+    };
+    if !offer(channel, &version, &current_version()) {
+        return Ok(None);
+    }
     Ok(Some(Release {
-        version: rel.tag_name.trim_start_matches('v').to_string(),
+        nightly,
+        version,
         url: asset.browser_download_url.clone(),
         listing,
         signature,
@@ -121,13 +151,17 @@ fn update_path() -> Result<PathBuf, String> {
     Ok(file.with_file_name(name))
 }
 
-fn ours(listing: &str, signature: &str, keys: &[[u8; 32]], name: &str, version: &str) -> Result<String, String> {
+fn ours(
+    listing: &str, signature: &str, keys: &[[u8; 32]], name: &str, nightly: bool, version: Option<&str>,
+) -> Result<signed::Listing, String> {
     let unsigned = "this update isn't signed by framecorder, so it wasn't installed";
     let listing = signed::verify(listing, signature, keys).ok_or(unsigned)?;
-    if listing.name != name || listing.version != version {
+    if listing.name != name || signed::nightly_date(&listing.version).is_some() != nightly
+        || version.is_some_and(|v| listing.version != v)
+    {
         return Err(unsigned.into());
     }
-    Ok(listing.sum)
+    Ok(listing)
 }
 
 fn text(url: &str) -> Result<String, String> {
@@ -138,7 +172,9 @@ fn text(url: &str) -> Result<String, String> {
 /// downloads the new build, calling `progress` with 0 to 1. blocking
 pub fn download(release: &Release, progress: impl Fn(f32)) -> Result<PathBuf, String> {
     let name = asset_name().ok_or("there's no framecorder for this system")?;
-    let sum = ours(&text(&release.listing)?, &text(&release.signature)?, &signed::KEYS, name, &release.version)?;
+    let sum = ours(
+        &text(&release.listing)?, &text(&release.signature)?, &signed::KEYS, name, release.nightly, Some(&release.version),
+    )?.sum;
     let (url, size) = (release.url.as_str(), release.size);
     let dst = update_path()?;
     let mut res = agent().get(url).header("User-Agent", "framecorder-desktop").call().map_err(|e| e.to_string())?;
@@ -262,7 +298,7 @@ pub fn apply_and_restart(dmg: &PathBuf) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{newer, ours};
+    use super::{newer, offer, ours, Channel};
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     #[test]
@@ -270,12 +306,35 @@ mod tests {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
         let keys = [pair.public_key().as_ref().try_into().unwrap()];
         let listing = format!("{}  framecorder-setup.exe\nversion 0.2.1\n", "ab".repeat(32));
-        let signature: String = pair.sign(&[b"framecorder release v1\n", listing.as_bytes()].concat()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(ours(&listing, &signature, &keys, "framecorder-setup.exe", "0.2.1"), Ok("ab".repeat(32)));
-        assert!(ours(&listing, "", &keys, "framecorder-setup.exe", "0.2.1").is_err());
-        assert!(ours(&listing, &signature, &super::signed::KEYS, "framecorder-setup.exe", "0.2.1").is_err());
-        assert!(ours(&listing, &signature, &keys, "framecorder-desktop-macos.dmg", "0.2.1").is_err());
-        assert!(ours(&listing, &signature, &keys, "framecorder-setup.exe", "0.3.0").is_err());
+        let sign = |text: &str| pair.sign(&[b"framecorder release v1\n", text.as_bytes()].concat()).as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let signature = sign(&listing);
+        let version = "0.2.1-nightly.20261218.ba6d571";
+        let nightly = listing.replace("0.2.1", version);
+        let sig = sign(&nightly);
+        assert_eq!(ours(&nightly, &sig, &keys, "framecorder-setup.exe", true, None).unwrap().version, version);
+        assert!(ours(&nightly, &sig, &keys, "framecorder-setup.exe", true, Some("0.2.1-nightly.20261219.1234567")).is_err());
+        assert!(ours(&nightly, &sig, &keys, "framecorder-setup.exe", false, Some(version)).is_err());
+        assert!(ours(&listing, &signature, &keys, "framecorder-setup.exe", true, None).is_err());
+        let release = |listing: &str, signature: &str, keys: &[[u8; 32]], name: &str, version: &str| {
+            ours(listing, signature, keys, name, false, Some(version)).map(|l| l.sum)
+        };
+        assert_eq!(release(&listing, &signature, &keys, "framecorder-setup.exe", "0.2.1"), Ok("ab".repeat(32)));
+        assert!(release(&listing, "", &keys, "framecorder-setup.exe", "0.2.1").is_err());
+        assert!(release(&listing, &signature, &super::signed::KEYS, "framecorder-setup.exe", "0.2.1").is_err());
+        assert!(release(&listing, &signature, &keys, "framecorder-desktop-macos.dmg", "0.2.1").is_err());
+        assert!(release(&listing, &signature, &keys, "framecorder-setup.exe", "0.3.0").is_err());
+    }
+
+    #[test]
+    fn channel_switches_and_nightly_updates() {
+        let current = "0.2.1-nightly.20261218.ba6d571";
+        let next = "0.2.1-nightly.20261219.1234567";
+        assert!(offer(Channel::Nightly, current, "0.3.0"));
+        assert!(offer(Channel::Nightly, next, current));
+        assert!(!offer(Channel::Nightly, current, current));
+        assert!(!offer(Channel::Nightly, current, next));
+        assert!(offer(Channel::Release, "0.2.0", current));
+        assert!(!offer(Channel::Release, "0.2.0", "0.2.1"));
     }
 
     #[test]

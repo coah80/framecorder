@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use framecorder_app_lib::core::api::{About, Recording, Remote};
 use framecorder_app_lib::core::engine::{State, Status};
-use gpui::{deferred, div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window};
 
 use crate::app::{narrow, status_color, status_text, FrameApp, Page};
 use crate::format;
@@ -128,7 +128,7 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
                 .flex_col()
                 .gap(px(10.))
                 .child(label("next recording"))
-                .child(next_recording(&s, settings.as_ref(), connected, can_blend, app.menu, cx))
+                .child(next_recording(&s, settings.as_ref(), connected, can_blend, app.menu.as_deref(), cx))
                 .when_some(
                     match (&settings, connected, asked) {
                         (_, false, _) => Some(format!("connect to {} to change these.", s.name)),
@@ -628,7 +628,7 @@ fn battery(percent: u8, charging: bool) -> Div {
 
 type Pick = Rc<dyn Fn(usize) -> Recording>;
 
-fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can_blend: bool, menu: Option<&'static str>, cx: &mut Context<FrameApp>) -> Div {
+fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can_blend: bool, menu: Option<&str>, cx: &mut Context<FrameApp>) -> Div {
     let enabled = connected && settings.is_some();
     let r = settings.cloned().unwrap_or_else(defaults);
     let fp = s.fingerprint.clone();
@@ -666,7 +666,7 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
     } else {
         None
     };
-    let lengths: Vec<Choice> = LENGTHS.iter().map(|&(_, l)| Choice { label: l.into(), glyph: None, off: false }).collect();
+    let lengths = plain(&LENGTHS);
 
     card()
         .flex()
@@ -883,86 +883,12 @@ fn folder_picker(r: &Recording) -> Option<(Vec<SharedString>, Option<usize>, Pic
 /// a field, and the list over the page under it while it's open. with
 /// nothing else to pick the field just shows the value
 #[allow(clippy::too_many_arguments)]
-fn dropdown(fp: &str, name: &'static str, options: &[SharedString], picked: Option<usize>, enabled: bool, menu: Option<&'static str>, pick: Pick, cx: &mut Context<FrameApp>) -> Div {
-    let fixed = options.len() < 2 && picked.is_some();
-    let open = menu == Some(name) && enabled && !fixed;
-    let value = picked.and_then(|i| options.get(i)).cloned().unwrap_or_else(|| "not connected".into());
-    let edge = if open { a(theme::MAUVE, 0.6) } else { theme::card_line() };
-    let field = div()
-        .id(SharedString::from(format!("{name}-field")))
-        .h(px(36.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(10.))
-        .bg(a(theme::CRUST, 0.35))
-        .border_1()
-        .border_color(if fixed { a(theme::CRUST, 0.0) } else { edge })
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(div().flex_1().min_w_0().truncate().child(value))
-        .when(!fixed, |d| d.child(icon(if open { "chevron-up" } else { "chevron-down" }, 14., c(if open { theme::MAUVE } else { theme::SUBTEXT0 }))))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled && !fixed, |d| {
-            d.cursor_pointer().hover(|s| s.border_color(a(theme::MAUVE, 0.6))).on_click(cx.listener(move |app, _, _, cx| {
-                app.menu = if app.menu == Some(name) { None } else { Some(name) };
-                cx.notify();
-            }))
-        });
-    let list = div()
-        .id(SharedString::from(format!("{name}-list")))
-        .occlude()
-        .absolute()
-        .top(px(40.))
-        .left_0()
-        .right_0()
-        .p(px(4.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .rounded(px(10.))
-        .bg(c(theme::MANTLE))
-        .border_1()
-        .border_color(theme::card_line())
-        .shadow_lg()
-        .children(options.iter().enumerate().map(|(i, label)| {
-            let on = picked == Some(i);
-            let (fp, pick) = (fp.to_string(), pick.clone());
-            div()
-                .id(SharedString::from(format!("{name}-{i}")))
-                .h(px(32.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(7.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(if on { theme::MAUVE } else { theme::TEXT }))
-                .when(on, |d| d.bg(a(theme::MAUVE, 0.12)))
-                .cursor_pointer()
-                .hover(|s| s.text_color(c(theme::MAUVE)).bg(a(theme::MAUVE, 0.08)))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.menu = None;
-                    if !on {
-                        app.change_settings(&fp, pick(i), cx);
-                    }
-                    cx.notify();
-                }))
-                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                .when(on, |d| d.child(icon("check", 14., c(theme::MAUVE))))
-        }));
-    div()
-        .flex_1()
-        .relative()
-        .child(field)
-        .when(open, |d| {
-            d.child(deferred(list).with_priority(1)).on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                app.menu = None;
-                cx.notify();
-            }))
-        })
+fn dropdown(fp: &str, name: &'static str, options: &[SharedString], picked: Option<usize>, enabled: bool, menu: Option<&str>, pick: Pick, cx: &mut Context<FrameApp>) -> Div {
+    let fp = fp.to_string();
+    crate::widgets::dropdown(name, options, picked, enabled, menu, move |app, i, cx| {
+        app.change_settings(&fp, pick(i), cx);
+    }, cx)
+    .flex_1()
 }
 
 fn locked_note(has_eye: bool, resolution: bool) -> Div {
@@ -1009,13 +935,22 @@ struct Choice {
     off: bool,
 }
 
-fn plain(options: &[(&str, &'static str)]) -> Vec<Choice> {
+fn plain<T>(options: &[(T, &'static str)]) -> Vec<Choice> {
     options.iter().map(|&(_, l)| Choice { label: l.into(), glyph: None, off: false }).collect()
 }
 
 /// one row of options with one picked, like the library's filters
 #[allow(clippy::too_many_arguments)]
 fn choices(fp: &str, name: &str, options: &[Choice], picked: usize, enabled: bool, pick: Pick, cx: &mut Context<FrameApp>) -> Div {
+    let fp = fp.to_string();
+    segments(name, options, picked, enabled, move |app, i, cx| app.change_settings(&fp, pick(i), cx), cx)
+}
+
+fn segments(
+    name: &str, options: &[Choice], picked: usize, enabled: bool,
+    pick: impl Fn(&mut FrameApp, usize, &mut Context<FrameApp>) + Clone + 'static,
+    cx: &mut Context<FrameApp>,
+) -> Div {
     let tall = options.iter().any(|o| o.glyph.is_some());
     div()
         .flex_1()
@@ -1030,7 +965,7 @@ fn choices(fp: &str, name: &str, options: &[Choice], picked: usize, enabled: boo
             let on = i == picked;
             let can = enabled && !on && !o.off;
             let ink = if on { theme::CRUST } else { theme::SUBTEXT0 };
-            let (fp, pick) = (fp.to_string(), pick.clone());
+            let pick = pick.clone();
             div()
                 .id(SharedString::from(format!("{name}-{i}")))
                 .flex_1()
@@ -1047,7 +982,7 @@ fn choices(fp: &str, name: &str, options: &[Choice], picked: usize, enabled: boo
                 .when(on, |d| d.bg(c(theme::MAUVE)))
                 .when(o.off, |d| d.opacity(0.4))
                 .when(can, |d| d.cursor_pointer().hover(|s| s.text_color(c(theme::MAUVE)).bg(a(theme::MAUVE, 0.08))))
-                .when(can, |d| d.on_click(cx.listener(move |app, _, _, cx| app.change_settings(&fp, pick(i), cx))))
+                .when(can, |d| d.on_click(cx.listener(move |app, _, _, cx| pick(app, i, cx))))
                 .when_some(o.glyph, |d, g| d.child(shape_glyph(g, ink)))
                 .child(o.label.clone())
         }))

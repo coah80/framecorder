@@ -182,6 +182,21 @@ fn handle(req: &Request, w: &mut impl Write, state: &State) -> io::Result<bool> 
             write_json(w, 200, &state.updates.status().to_string(), keep)?;
             Ok(true)
         }
+        ("POST", ["update", "channel"]) => {
+            let body = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default();
+            let Some(channel) = body["channel"].as_str().and_then(crate::channel::Channel::parse) else {
+                write_error(w, 400, "choose release or nightly", keep)?;
+                return Ok(true);
+            };
+            match state.updates.set_channel(channel.as_str()) {
+                Ok(()) => {
+                    let response = serde_json::json!({ "started": true, "channel": channel.as_str() });
+                    write_json(w, 202, &response.to_string(), keep)?;
+                }
+                Err(e) => write_error(w, 500, &e, keep)?,
+            }
+            Ok(true)
+        }
         ("POST", ["update"]) => {
             log::info!("{device} asked for an update");
             match state.updates.start() {
@@ -612,6 +627,18 @@ mod tests {
 
     fn clients(state: &State) -> Value {
         serde_json::from_slice(&std::fs::read(state.paths.state.join("clients.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_paired_devices_can_request_a_known_update_channel() {
+        let (_dir, state) = setup();
+        let mut req = request("POST", "/update/channel", json!({"channel":"other"}), None);
+        assert_eq!(response(&state, &req).0, 400);
+        req.body = b"{".to_vec();
+        assert_eq!(response(&state, &req).0, 400);
+        req.headers.clear();
+        req.body = json!({"channel":"nightly"}).to_string().into_bytes();
+        assert_eq!(response(&state, &req).0, 401);
     }
 
     #[test]

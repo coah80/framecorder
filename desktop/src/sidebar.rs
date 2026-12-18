@@ -86,7 +86,7 @@ fn frame_cards(app: &FrameApp, cx: &mut Context<FrameApp>) -> Vec<AnyElement> {
         .iter()
         .map(|s| {
             let fp = s.fingerprint.clone();
-            let updating = app.frame_updating.contains(&s.fingerprint) || s.update.as_ref().is_some_and(|u| u.updating);
+            let updating = app.updating(s);
             let update = s.update.as_ref().filter(|u| u.available && !updating);
             let recording = s.state == State::Connected && app.live(&s.fingerprint).is_some_and(|l| l.recording());
             let color = if recording { theme::RED } else { status_color(s) };
@@ -137,10 +137,13 @@ fn frame_cards(app: &FrameApp, cx: &mut Context<FrameApp>) -> Vec<AnyElement> {
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 // the card around it opens the frame page, this shouldn't
                                 cx.stop_propagation();
-                                app.update_frame(fp.clone(), cx);
+                                app.update_frame(fp.clone(), None, cx);
                             }))
                             .child("update frame app")
-                            .when_some(u.latest.clone(), |d, v| d.child(data(v).text_color(c(theme::MAUVE_LIGHT)))),
+                            .when_some(u.latest, |d, v| {
+                                let version = if v.contains("-nightly.") { "nightly".into() } else { v };
+                                d.child(data(version).text_color(c(theme::MAUVE_LIGHT)))
+                            }),
                     )
                 })
                 .into_any_element()
@@ -151,7 +154,7 @@ fn frame_cards(app: &FrameApp, cx: &mut Context<FrameApp>) -> Vec<AnyElement> {
 fn desktop_pill(app: &FrameApp, cx: &mut Context<FrameApp>) -> Option<AnyElement> {
     let (icon_name, text, right, progress) = match &app.desktop {
         DesktopUpdate::None => return None,
-        DesktopUpdate::Available(rel) => ("download", "update this app", rel.version.clone(), None),
+        DesktopUpdate::Available(rel) => ("download", "update this app", if rel.nightly { "nightly".into() } else { rel.version.clone() }, None),
         DesktopUpdate::Downloading { pct, .. } => {
             ("download", "downloading", format!("{}%", (pct * 100.) as u32), Some(*pct))
         }

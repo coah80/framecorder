@@ -673,7 +673,10 @@ impl Engine {
     /// connected. Frames too old to say get asked once.
     async fn watch_updates(&self, client: &Client, host: &Host) -> ApiError {
         loop {
-            let wait = match client.update_status().await {
+            let wait = match tokio::select! {
+                status = client.update_status() => status,
+                _ = self.update_nudge.notified() => continue,
+            } {
                 Ok(Some(update)) => {
                     let watching = update.updating;
                     self.set_update(host, update);
@@ -733,13 +736,31 @@ impl Engine {
         let host = self.host(fingerprint).ok_or("that frame isn't paired")?;
         let client = self.connect(&host).await.map_err(|e| e.to_string())?;
         client.start_update().await.map_err(|e| e.to_string())?;
+        self.update_requested(&host, None);
+        Ok(())
+    }
+
+    pub async fn set_update_channel(&self, fingerprint: &str, channel: &str) -> Result<(), String> {
+        let host = self.host(fingerprint).ok_or("that frame isn't paired")?;
+        let client = self.connect(&host).await.map_err(|e| e.to_string())?;
+        client.set_update_channel(channel).await.map_err(|e| e.to_string())?;
+        self.update_requested(&host, Some(channel));
+        Ok(())
+    }
+
+    fn update_requested(&self, host: &Host, channel: Option<&str>) {
+        let fingerprint = &host.fingerprint;
         let current = self.updates.lock().unwrap().get(fingerprint).cloned();
         self.requested_updates.lock().unwrap().insert(fingerprint.to_string(), current.as_ref().map(|u| u.installed.clone()));
-        if let Some(update) = current {
-            self.set_update(&host, UpdateStatus { updating: true, ..update });
+        if let Some(mut update) = current {
+            if let Some(channel) = channel {
+                update.channel = Some(channel.into());
+                update.latest = None;
+                update.available = false;
+            }
+            self.set_update(host, UpdateStatus { updating: true, ..update });
         }
         self.update_nudge.notify_waiters();
-        Ok(())
     }
 
     fn begin_transfer(&self, progress: Progress) -> Transfer<'_> {
@@ -1309,7 +1330,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine(dir.path(), Arc::new(TestListener::default()));
         let host = host("frame");
-        let update = UpdateStatus { installed: "0.1.1".into(), latest: None, available: false, updating: true };
+        let update = UpdateStatus { channel: None, installed: "0.1.1".into(), latest: None, available: false, updating: true };
         engine.requested_updates.lock().unwrap().insert(host.fingerprint.clone(), Some("0.1.1".into()));
         engine.set_update(&host, update.clone());
         assert_eq!(engine.update_wait(&host.fingerprint), Duration::from_secs(4));

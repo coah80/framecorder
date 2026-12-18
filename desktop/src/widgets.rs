@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use gpui::{
-    div, percentage, prelude::*, px, svg, Animation, AnimationExt, Div, ElementId, FontWeight, Rgba, SharedString,
-    Stateful, Svg, Transformation,
+    deferred, div, percentage, prelude::*, px, svg, Animation, AnimationExt, Context, Div, ElementId, FontWeight,
+    Rgba, SharedString, Stateful, Svg, Transformation,
 };
 
+use crate::app::FrameApp;
 use crate::assets::icon_path;
 use crate::theme::{self, a, c};
 
@@ -168,4 +169,100 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
 /// a card: the faint fill and hairline border everything sits in
 pub fn card() -> Div {
     div().rounded(px(14.)).bg(theme::card()).border_1().border_color(theme::card_line())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown(
+    key: impl Into<SharedString>,
+    options: &[SharedString],
+    picked: Option<usize>,
+    enabled: bool,
+    menu: Option<&str>,
+    pick: impl Fn(&mut FrameApp, usize, &mut Context<FrameApp>) + Clone + 'static,
+    cx: &mut Context<FrameApp>,
+) -> Div {
+    let key: SharedString = key.into();
+    let fixed = options.len() < 2 && picked.is_some();
+    let open = menu == Some(key.as_ref()) && enabled && !fixed;
+    let value = picked.and_then(|i| options.get(i)).cloned().unwrap_or_else(|| "not connected".into());
+    let edge = if open { a(theme::MAUVE, 0.6) } else { theme::card_line() };
+    let toggle_key = key.clone();
+    let field = div()
+        .id(SharedString::from(format!("{key}-field")))
+        .h(px(36.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(10.))
+        .bg(a(theme::CRUST, 0.35))
+        .border_1()
+        .border_color(if fixed { a(theme::CRUST, 0.0) } else { edge })
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(div().flex_1().min_w_0().truncate().child(value))
+        .when(!fixed, |d| d.child(icon(if open { "chevron-up" } else { "chevron-down" }, 14., c(if open { theme::MAUVE } else { theme::SUBTEXT0 }))))
+        .when(!enabled, |d| d.opacity(0.4))
+        .when(enabled && !fixed, |d| {
+            d.cursor_pointer().hover(|s| s.border_color(a(theme::MAUVE, 0.6))).on_click(cx.listener(move |app, _, _, cx| {
+                app.menu = if app.menu.as_deref() == Some(toggle_key.as_ref()) {
+                    None
+                } else {
+                    Some(toggle_key.clone())
+                };
+                cx.notify();
+            }))
+        });
+    let list = div()
+        .id(SharedString::from(format!("{key}-list")))
+        .occlude()
+        .absolute()
+        .top(px(40.))
+        .left_0()
+        .right_0()
+        .p(px(4.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .rounded(px(10.))
+        .bg(c(theme::MANTLE))
+        .border_1()
+        .border_color(theme::card_line())
+        .shadow_lg()
+        .children(options.iter().enumerate().map(|(i, label)| {
+            let on = picked == Some(i);
+            let pick = pick.clone();
+            div()
+                .id(SharedString::from(format!("{key}-{i}")))
+                .h(px(32.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(7.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(if on { theme::MAUVE } else { theme::TEXT }))
+                .when(on, |d| d.bg(a(theme::MAUVE, 0.12)))
+                .cursor_pointer()
+                .hover(|s| s.text_color(c(theme::MAUVE)).bg(a(theme::MAUVE, 0.08)))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.menu = None;
+                    if !on {
+                        pick(app, i, cx);
+                    }
+                    cx.notify();
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .when(on, |d| d.child(icon("check", 14., c(theme::MAUVE))))
+        }));
+    div()
+        .relative()
+        .child(field)
+        .when(open, |d| {
+            d.child(deferred(list).with_priority(1)).on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                app.menu = None;
+                cx.notify();
+            }))
+        })
 }

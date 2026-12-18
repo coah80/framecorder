@@ -204,6 +204,8 @@ pub struct Hello {
 /// What the Frame says about framecorder updates.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct UpdateStatus {
+    #[serde(default)]
+    pub channel: Option<String>,
     /// The version on the Frame.
     pub installed: String,
     /// The newest one, when the release says (older ones didn't).
@@ -432,6 +434,13 @@ impl Client {
             Err(ApiError::Refused(404, _)) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub async fn set_update_channel(&self, channel: &str) -> Result<(), ApiError> {
+        let rb = self.request(reqwest::Method::POST, "/update/channel")
+            .json(&serde_json::json!({ "channel": channel }))
+            .timeout(REQUEST_TIMEOUT);
+        self.send(rb).await.map(|_| ())
     }
 
     /// Has the Frame install its update now, rather than within a few hours.

@@ -48,9 +48,39 @@ pub fn verify(listing: &str, signature: &str, keys: &[[u8; 32]]) -> Option<Listi
     (hex && !name.is_empty() && !version.is_empty()).then(|| Listing { sum: sum.into(), name: name.into(), version: version.into() })
 }
 
+pub fn nightly_id() -> Option<&'static str> {
+    option_env!("FRAMECORDER_NIGHTLY").filter(|id| !id.is_empty())
+}
+
+pub fn current_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match nightly_id() {
+        Some(id) => format!("{version}-nightly.{id}"),
+        None => version.to_string(),
+    }
+}
+
+fn parts(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v').split(['.', '-']).map_while(|p| p.parse().ok()).collect()
+}
+
+pub fn nightly_date(version: &str) -> Option<u32> {
+    let (_, id) = version.split_once("-nightly.")?;
+    let (date, sha) = id.split_once('.')?;
+    if date.len() != 8 || sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    date.parse().ok()
+}
+
 pub fn at_least(version: &str, current: &str) -> bool {
-    let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).map_while(|p| p.parse().ok()).collect() };
-    parts(version) >= parts(current)
+    if parts(version) < parts(current) {
+        return false;
+    }
+    match (nightly_date(version), nightly_date(current)) {
+        (Some(new), Some(old)) => new >= old,
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -84,6 +114,18 @@ mod tests {
         let listing = "e1b4ae11edeff39246d89d887c09d87b72980afb4f01302a14fb7ed24fcf4f6b  interop-test\nversion 0.0.0\n";
         let signature = "2f6e956640fce2668bf2154dda794587954cc89afb0b0d9aeb76d480760e65bec6c167bf35b122b577fd875d28df516b5e9c48119d16a338cdc9586a5538e90a\n";
         assert_eq!(verify(listing, signature, &KEYS).map(|l| l.name), Some("interop-test".into()));
+    }
+
+    #[test]
+    fn nightly_dates_order_builds_without_ordering_commit_hashes() {
+        let current = "0.2.1-nightly.20261218.ba6d571";
+        assert!(at_least(current, current));
+        assert!(at_least(current, "0.2.1"));
+        assert!(at_least("0.2.1", current));
+        assert!(at_least("0.2.1-nightly.20261218.0123456", current));
+        assert!(at_least("0.2.1-nightly.20270101.1234567", current));
+        assert!(!at_least("0.2.1-nightly.20261217.fffffff", current));
+        assert!(!at_least("0.2.0-nightly.20261219.1234567", current));
     }
 
     #[test]

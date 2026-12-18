@@ -3,7 +3,7 @@
 //! choice means.
 
 use super::super::settings::CLIP_LENGTHS;
-use super::widgets::{button, card, choice, dropdown, dropdown_field, dropdown_list, label, toggle_row, toggle_row_noted};
+use super::widgets::{button, card, choice, dropdown, dropdown_field, dropdown_list, dropdown_row, dropdown_row_field, label, toggle_row, toggle_row_noted};
 use super::*;
 
 const PILLS_H: f32 = 50.0;
@@ -229,15 +229,47 @@ fn folder_options(m: &Model) -> (Vec<String>, usize, bool) {
     }
 }
 
+fn general_rows(inner: Rect) -> [Rect; 6] {
+    let heights = [66.0, 66.0, 66.0, 66.0, 82.0, 82.0];
+    let gap = (inner.h - heights.iter().sum::<f32>()) / 7.0;
+    let mut y = inner.y + gap;
+    std::array::from_fn(|i| {
+        let rect = Rect::new(inner.x, y, inner.w, heights[i]);
+        y += heights[i] + gap;
+        rect
+    })
+}
+
+fn channel_label(channel: crate::setup::Channel) -> &'static str {
+    match channel {
+        crate::setup::Channel::Release => "Release",
+        crate::setup::Channel::Nightly => "Nightly",
+    }
+}
+
 fn general(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
-    let row = |i: f32| Rect::new(inner.x, inner.y + 13.0 + i * 96.0, inner.w, 84.0);
-    toggle_row(c, f, m, hits, row(0.0), "Start with SteamVR", Action::Autostart, m.autostart, false);
-    toggle_row(c, f, m, hits, row(1.0), "Sync", Action::Sync, m.sync.on, false);
-    toggle_row(c, f, m, hits, row(2.0), "Automatic updates", Action::AutoUpdate, m.auto_update, false);
+    let [autostart, sync, auto_update, branch, record_tab, stats] = general_rows(inner);
+    toggle_row(c, f, m, hits, autostart, "Start with SteamVR", Action::Autostart, m.autostart, false);
+    toggle_row(c, f, m, hits, sync, "Sync", Action::Sync, m.sync.on, false);
+    toggle_row(c, f, m, hits, auto_update, "Automatic updates", Action::AutoUpdate, m.auto_update, false);
+    dropdown_row(c, f, m, hits, branch, "Build branch", channel_label(m.channel), Action::ChannelMenu, m.channel_menu, false);
     let tab = "Include this tab in recordings, clips, screenshots and live view.";
-    toggle_row_noted(c, f, m, hits, row(3.0), "Record this tab", tab, Action::RecordTab, m.settings.record_tab, m.locked());
+    toggle_row_noted(c, f, m, hits, record_tab, "Record this tab", tab, Action::RecordTab, m.settings.record_tab, m.locked());
     let note = "Once a day: the version, how much was recorded and clipped, and how settings stand. Nothing about you or your videos.";
-    toggle_row_noted(c, f, m, hits, row(4.0), "Anonymous stats", note, Action::Stats, m.settings.stats, false);
+    toggle_row_noted(c, f, m, hits, stats, "Anonymous stats", note, Action::Stats, m.settings.stats, false);
+}
+
+pub fn channel_menu(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) {
+    if !m.channel_menu {
+        return;
+    }
+    use crate::setup::Channel;
+    let field = dropdown_row_field(general_rows(INNER)[3]);
+    let rows = [
+        ("Release", Action::Channel(Channel::Release), m.channel == Channel::Release),
+        ("Nightly", Action::Channel(Channel::Nightly), m.channel == Channel::Nightly),
+    ];
+    dropdown_list(c, f, m, hits, field, &rows, Action::ChannelMenu);
 }
 
 fn clips(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {

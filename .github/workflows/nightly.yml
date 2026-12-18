@@ -1,0 +1,88 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.build.outputs.build }}
+      revision: ${{ steps.build.outputs.revision }}
+      sha: ${{ steps.build.outputs.sha }}
+      nightly_id: ${{ steps.build.outputs.nightly_id }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dev
+          persist-credentials: false
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse --short=7 HEAD)
+          nightly_id=$(date -u +%Y%m%d).$sha
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          test -n "$version"
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            notes=$(gh release view dev-build --json body --jq .body || true)
+            if grep -Fq "at $sha (" <<<"$notes"; then
+              build=false
+            fi
+          fi
+          {
+            echo "build=$build"
+            echo "revision=$(git rev-parse HEAD)"
+            echo "sha=$sha"
+            echo "nightly_id=$nightly_id"
+            echo "version=$version-nightly.$nightly_id"
+          } >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      revision: ${{ needs.check.outputs.revision }}
+      nightly_id: ${{ needs.check.outputs.nightly_id }}
+
+  headset:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.check.outputs.revision }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ca-certificates curl clang libclang-dev pkg-config nasm libpipewire-0.3-dev libspa-0.2-dev libdrm-dev glslc libvulkan-dev zstd
+      - env:
+          FRAMECORDER_NIGHTLY: ${{ needs.check.outputs.nightly_id }}
+          COMMIT: ${{ needs.check.outputs.sha }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          packaging/release.sh
+          installer/build.sh dist
+          jq -n '{commit: env.COMMIT, nightly_id: env.FRAMECORDER_NIGHTLY, version: env.VERSION}' > dist/nightly.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: headset
+          path: |
+            dist/framecorder-arm64.tar.gz
+            dist/framecorder-installer.zst
+            dist/framecorder-installer.zst.sha256
+            dist/nightly.json
+          if-no-files-found: error

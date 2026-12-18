@@ -2,6 +2,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo::rerun-if-env-changed=FRAMECORDER_NIGHTLY");
+    if let Ok(nightly) = std::env::var("FRAMECORDER_NIGHTLY") {
+        if !nightly.is_empty() {
+            println!("cargo::rustc-env=FRAMECORDER_NIGHTLY={nightly}");
+        }
+    }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let src = "shaders/convert.comp";
     println!("cargo::rerun-if-changed={src}");

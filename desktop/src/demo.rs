@@ -30,6 +30,8 @@ pub const SCREENS: &[&str] = &[
     "unreachable",
     "pair",
     "settings",
+    "settings-nightly",
+    "settings-channel-menu",
     "settings-screenshots",
     "settings-folder",
     "settings-folder-missing",
@@ -70,6 +72,7 @@ fn status(state: State, update: bool) -> Status {
         state,
         message: (state == State::Unreachable).then(|| "trying again in 12 s, last seen at 192.168.1.42".into()),
         update: Some(UpdateStatus {
+            channel: Some("release".into()),
             installed: "0.6.2".into(),
             latest: Some("0.7.0".into()),
             available: update,
@@ -260,6 +263,11 @@ pub fn seed(app: &mut FrameApp, screen: &str, cx: &mut gpui::Context<FrameApp>) 
             app.core.default_dir = default;
         }
         match screen {
+            "settings-nightly" => app.channel = crate::prefs::Channel::Nightly,
+            "settings-channel-menu" => {
+                app.channel = crate::prefs::Channel::Nightly;
+                app.menu = Some("channel-desktop".into());
+            }
             "settings-folder" => app.core.custom_folder = Some("/mnt/games/framecorder".into()),
             "settings-screenshots" => app.core.custom_screenshots_folder = Some("/mnt/photos/framecorder".into()),
             "settings-folder-missing" | "folder-missing" => {
@@ -286,7 +294,7 @@ pub fn seed(app: &mut FrameApp, screen: &str, cx: &mut gpui::Context<FrameApp>) 
     }
     match screen {
         "list" | "list-selecting" => app.grid = false,
-        "frame-mics" => app.menu = Some("mic"),
+        "frame-mics" => app.menu = Some("mic".into()),
         "syncing" => {
             app.statuses = vec![status(State::Connected, true)];
             app.frame_updating.insert("demo".into());
@@ -303,6 +311,7 @@ pub fn seed(app: &mut FrameApp, screen: &str, cx: &mut gpui::Context<FrameApp>) 
             let t = Instant::now();
             app.speed = Some(Speed::after(Some(Speed::after(None, "incoming", 26_800_000, t)), "incoming", 31_000_000, t + Duration::from_secs(1)));
             app.desktop = DesktopUpdate::Available(Release {
+                nightly: false,
                 version: "0.2.0".into(),
                 url: "demo".into(),
                 listing: "demo".into(),
@@ -374,7 +383,7 @@ pub fn seed(app: &mut FrameApp, screen: &str, cx: &mut gpui::Context<FrameApp>) 
                 folders.push(Folder { path: "/run/media/steamos/SD CARD/framecorder".into(), name: "microSD card".into(), plugged_in: true });
             }
             app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(remote())) });
-            app.menu = Some("folder");
+            app.menu = Some("folder".into());
         }
         // set to the right eye, with the panels unlocked
         "frame-eye" => {
