@@ -217,9 +217,9 @@ The traps below come from the Frame itself, and each one cost real time to find.
 
 **The display**
 - The compositor draws every frame into the one buffer the panels are showing. Read it late and you get torn frames or green UBWC garbage. That's why the recorder's GPU queue is high priority. Don't lower the default.
-- SteamVR tells apps the eyes are level (`GetEyeToHeadTransform`). The compositor applies the cant itself, from the headset's factory calibration: `~/.config/openvr/config/cv/*/config.json`, `tracking_to_eye_transform[eye].eye_to_head` (what `vrcmd --info` shows as "compositor residual"). The calibration's x and y point the other way from ours.
+- SteamVR tells apps the eyes are level (`GetEyeToHeadTransform`). The compositor applies the cant itself, from the headset's factory calibration: `~/.config/openvr/config/cv/*/config.json`, `tracking_to_eye_transform[eye].eye_to_head` (what `vrcmd --info` shows as "compositor residual"). Use the inverse (transpose) of `eye_to_head` with y and z flipped, project through the factory `intrinsics` and `grow_for_undistort`, and reverse the distortion grid for rotated panels.
 - The game's render target and hidden area mesh are level. The distortion data is canted. Check visibility in the right one, or rotated corners come out black.
-- The lens shows more above than below, so the video centers ~16° above straight ahead, like SteamVR's own view.
+- Calibrated views center on straight ahead (0, 0) in head space through the factory intrinsics; uncalibrated fallback centers vertically at `(t + b) / 2`.
 
 **The GPU**
 - What the convert shader costs is how its work is laid out, not what it reads. The same reads and the same output bytes once cost over six times as much. Texture reads are close to free on the Adreno. Instructions and registers aren't.
