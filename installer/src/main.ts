@@ -6,8 +6,9 @@ import { Screen, type Tone } from "./screen"
 
 const quit = { value: "quit", name: "quit", description: "" } as const
 const done = { value: "done", name: "done", description: "" } as const
+const skip = { value: "skip", name: "skip, unlock manually", description: "" } as const
 
-async function main(screen: Screen): Promise<void> {
+async function main(screen: Screen): Promise<string | void> {
   if (process.platform !== "linux" || process.arch !== "arm64") {
     await screen.ask("this is for the steam frame", `this machine is ${process.platform} ${process.arch}.`, [quit], "bad")
     return
@@ -15,10 +16,10 @@ async function main(screen: Screen): Promise<void> {
   if (!headset.installed()) {
     const pick = await screen.ask(
       "install framecorder?",
-      "records what the frame's panels show. about 5 MB.\n\nit needs your password once, to read the panels.",
+      "records what the frame's panels show. about 5 MB.",
       [{ value: "install", name: "install", description: "" }, quit],
     )
-    if (pick === "install") await install(screen)
+    if (pick === "install") return install(screen)
     return
   }
 
@@ -27,34 +28,35 @@ async function main(screen: Screen): Promise<void> {
     { value: "remove", name: "remove", description: "" },
     quit,
   ])
-  if (pick === "update") await install(screen)
+  if (pick === "update") return install(screen)
   if (pick === "remove") await remove(screen)
 }
 
-async function install(screen: Screen): Promise<void> {
-  const auth = await authorize(screen)
-  if (auth !== "ok") {
-    if (auth === "cancelled") {
-      const why = headset.hasPassword()
-        ? "it needs your password to read the panels. run this again when you're ready."
-        : "framecorder won't work without a sudo password. set one in steam under developer mode, then run this again."
-      await screen.ask("nothing was installed", why, [done], "bad")
-    }
-    return
-  }
-  await headset.install((status) => screen.busy("installing framecorder", status))
-  if (!headset.unlocked()) {
-    if (!(await headset.authorized()) && (await authorize(screen)) !== "ok") {
-      await screen.ask(
-        "panels are still locked",
-        "framecorder is installed, but it needs your password to read the panels. run this again when you're ready.",
-        [done],
-        "bad",
-      )
-      return
-    }
+async function install(screen: Screen): Promise<string | void> {
+  const auth = headset.unlocked() ? "ok" : await authorize(screen)
+  if (auth === "quit") return
+  await headset.install((status) => screen.busy("installing framecorder", status), auth === "skip")
+  let failure = ""
+  if (auth !== "skip" && !headset.unlocked() && (await authorize(screen, true)) === "ok") {
     screen.busy("installing framecorder", "unlocking the panels")
-    await headset.unlock()
+    try {
+      await headset.unlock()
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e)
+    }
+  }
+  if (!headset.unlocked()) {
+    const command = headset.manualUnlock()
+    await screen.ask(
+      "framecorder is installed",
+      "framecorder records steamvr's view (16:9, left eye) until you unlock the panels.\n\n" +
+        "choose done to print this command in your terminal.\n\n" + command,
+      [done],
+      "good",
+    )
+    const hint = "to unlock the panels, run this in konsole or over ssh on the frame. " +
+      "if you don't have a steamos password yet, run passwd first."
+    return [failure, hint, command].filter(Boolean).join("\n\n")
   }
   await screen.ask(
     "framecorder is ready",
@@ -64,59 +66,60 @@ async function install(screen: Screen): Promise<void> {
   )
 }
 
-async function ensurePassword(screen: Screen): Promise<boolean> {
-  if (headset.hasPassword()) return true
-  let heading = "set a password first"
+async function ensurePassword(screen: Screen): Promise<"ok" | "skip" | "quit"> {
+  if (headset.hasPassword()) {
+    return screen.ask(
+      "unlock the panels?",
+      "sudo needs your steamos password once so framecorder can read the panels.",
+      [{ value: "ok", name: "enter password", description: "" }, skip, quit],
+    )
+  }
+  let heading = "set a password to unlock the panels"
   let tone: Tone = "normal"
-  while (!headset.hasPassword()) {
+  do {
     const pick = await screen.ask(
       heading,
-      "steamos doesn't have a password yet, and framecorder won't work without one.\n\nin steam: settings -> system -> developer mode, then settings -> developer -> user password.\n\nonce it's set, check again, or set one here in the terminal.",
+      "",
       [
-        { value: "check", name: "check again", description: "after setting it in steam" },
         { value: "set", name: "set a password here", description: "runs passwd in this terminal" },
+        { value: "check", name: "check again", description: "steam settings -> developer -> user password" },
+        skip,
         quit,
       ],
       tone,
     )
-    if (pick === "quit") return false
+    if (pick === "skip" || pick === "quit") return pick
     if (pick === "set") {
       const res = await screen.handOver(headset.setPassword)
-      if (headset.hasPassword()) return true
-      heading = "no password was set"
-      tone = "bad"
-      if (res.said) {
-        const again = await screen.ask("no password was set", res.said, [{ value: "retry", name: "back", description: "" }, quit], "bad")
-        if (again !== "retry") return false
-      }
-      continue
-    }
-    if (!headset.hasPassword()) {
+      heading = res.said.split("\n").at(-1) || "no password was set"
+    } else {
       heading = "still no password set"
-      tone = "bad"
     }
-  }
-  return true
+    tone = "bad"
+  } while (!headset.hasPassword())
+  return "ok"
 }
 
-async function authorize(screen: Screen): Promise<"ok" | "cancelled" | "blocked"> {
+async function authorize(screen: Screen, retry = false): Promise<"ok" | "skip" | "quit"> {
   if (headset.sandboxed()) {
-    await screen.ask(
+    return screen.ask(
       "this terminal is sandboxed",
-      "sudo can't run inside a sandboxed terminal, so framecorder can't unlock the panels here.\n\nopen konsole or ssh into the frame and run the install command there.",
-      [done],
-      "bad",
+      "sudo can't run here. you can install now and unlock the panels later in konsole or over ssh.",
+      [skip, quit],
     )
-    return "blocked"
   }
-  if (!(await ensurePassword(screen))) return "cancelled"
-  if (await headset.authorized()) return "ok"
+  if (retry && (await headset.authorized())) return "ok"
+  const pick = await ensurePassword(screen)
+  if (pick !== "ok") return pick
+  if (!retry && (await headset.authorized())) return "ok"
   for (;;) {
     const res = await screen.handOver(headset.authorize)
     if (res.ok) return "ok"
     const body = res.said ? `${res.said}\n\ntry your password again?` : "try your password again?"
-    const pick = await screen.ask("that didn't work", body, [{ value: "retry", name: "try again", description: "" }, quit], "bad")
-    if (pick !== "retry") return "cancelled"
+    const again = await screen.ask("that didn't work", body, [
+      { value: "retry", name: "try again", description: "" }, skip, quit,
+    ], "bad")
+    if (again !== "retry") return again
   }
 }
 
@@ -134,10 +137,12 @@ async function remove(screen: Screen): Promise<void> {
 const screen = await Screen.open()
 // konsole closed: there's no one left to ask, and the terminal's gone
 process.on("SIGHUP", () => process.exit(129))
+let instructions: string | void = undefined
 try {
-  await main(screen)
+  instructions = await main(screen)
 } catch (e) {
   await screen.ask("something went wrong", e instanceof Error ? e.message : String(e), [done], "bad")
 } finally {
   screen.close()
 }
+if (instructions) process.stdout.write(`\n${instructions}\n\n`)

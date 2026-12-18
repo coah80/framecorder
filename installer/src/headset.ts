@@ -2,7 +2,7 @@
 // to framecorder-setup, and the one permission, which needs root.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -17,13 +17,31 @@ const RECORDER = join(BIN, "framecorder")
 export const installed = (): boolean => existsSync(join(BIN, "framecorder-ui"))
 
 // the panel helper, which holds the permission so updates don't take it away
-const HELPER = join(HOME, ".local/lib/framecorder/framecorder-grab")
+const HELPER_DIR = ".local/lib/framecorder"
+const HELPER = `${HELPER_DIR}/framecorder-grab`
+
+function userManagerEnv(): NodeJS.ProcessEnv {
+  const uid = process.getuid?.()
+  if (uid === undefined) return process.env
+  const runtime = `/run/user/${uid}`
+  if (!existsSync(`${runtime}/bus`)) return process.env
+  return { ...process.env, XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus` }
+}
+
+export function manualUnlock(): string {
+  mkdirSync(join(HOME, HELPER_DIR), { recursive: true })
+  return [
+    `sudo install -o root -g root -m 0755 ~/.local/share/framecorder/release/bin/framecorder-grab ~/${HELPER}`,
+    `sudo setcap cap_sys_admin+ep ~/${HELPER}`,
+    "env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user try-restart framecorder-ui.service",
+  ].join(" && ")
+}
 
 /** Whether the panels are unlocked: the panel helper's in place, or (older
  * installs) the recorder has the permission itself. */
 export function unlocked(): boolean {
   const has = (path: string) => spawnSync("getcap", [path], { encoding: "utf8" }).stdout?.includes("cap_sys_admin") ?? false
-  return has(HELPER) || has(RECORDER)
+  return has(join(HOME, HELPER)) || has(RECORDER)
 }
 
 export function hasPassword(): boolean {
@@ -63,7 +81,7 @@ async function download(url: string): Promise<Response> {
 }
 
 /** Downloads the latest release, checks it, and installs it. */
-export async function install(status: (text: string) => void): Promise<void> {
+export async function install(status: (text: string) => void, skipUnlock: boolean): Promise<void> {
   status("downloading framecorder")
   const [tarball, listed] = await Promise.all([
     download(`${DL}/framecorder-arm64.tar.gz`).then((r) => r.arrayBuffer()),
@@ -79,7 +97,13 @@ export async function install(status: (text: string) => void): Promise<void> {
     writeFileSync(join(work, "release.tar.gz"), new Uint8Array(tarball))
     await run("tar", ["-xzf", join(work, "release.tar.gz"), "-C", work])
     status("installing")
-    await run(join(work, "framecorder-setup"), [])
+    await run(join(work, "framecorder-setup"), skipUnlock ? ["--update-install"] : [])
+    if (skipUnlock) {
+      const env = userManagerEnv()
+      if (spawnSync("systemctl", ["--user", "is-active", "--quiet", "steamvr.service"], { env }).status === 0) {
+        spawnSync("systemctl", ["--user", "restart", "framecorder-ui.service"], { env })
+      }
+    }
     // so the updater knows this one's installed
     writeFileSync(join(SHARE, "installed.sha256"), `${want}\n`)
     // updates come from the same place (the dev builds, say), see SOURCE in setup.rs
