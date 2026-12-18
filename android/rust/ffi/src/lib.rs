@@ -260,6 +260,7 @@ pub struct RecordingSettings {
     pub format: Option<String>,
     /// Recordings in mkv come out as mp4 once they're done.
     pub remux: Option<bool>,
+    pub record_tab: Option<bool>,
     /// Where recordings go, a path from `folders`. Older headsets can't pick.
     pub folder: Option<String>,
     pub folders: Option<Vec<FolderChoice>>,
@@ -300,6 +301,7 @@ impl From<api::Recording> for RecordingSettings {
             codec: r.codec,
             format: r.format,
             remux: r.remux,
+            record_tab: r.record_tab,
             folder: r.folder,
             folders: r.folders.map(|f| f.into_iter().map(|f| FolderChoice { path: f.path, name: f.name, plugged_in: f.plugged_in }).collect()),
         }
@@ -337,6 +339,8 @@ pub struct RecordingPatch {
     #[uniffi(default = None)]
     pub remux: Option<bool>,
     #[uniffi(default = None)]
+    pub record_tab: Option<bool>,
+    #[uniffi(default = None)]
     pub folder: Option<String>,
 }
 
@@ -357,6 +361,7 @@ impl From<RecordingPatch> for api::RecordingPatch {
             codec: r.codec,
             format: r.format,
             remux: r.remux,
+            record_tab: r.record_tab,
             folder: r.folder,
         }
     }

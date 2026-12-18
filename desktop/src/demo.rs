@@ -155,6 +155,7 @@ fn recording() -> Recording {
         codec: Some("hevc".into()),
         format: Some("mp4".into()),
         remux: Some(false),
+        record_tab: Some(false),
         folder: Some(String::new()),
         // most headsets have nothing plugged in
         folders: Some(vec![Folder { path: String::new(), name: "Videos".into(), plugged_in: true }]),

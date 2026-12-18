@@ -92,6 +92,7 @@ pub struct Settings {
     /// How much of it, in seconds; remembered while clips are off.
     pub clip_secs: u32,
     pub promo: bool,
+    pub record_tab: bool,
     pub stats: bool,
     /// The first-run setup has been finished or skipped.
     pub onboarded: bool,
@@ -119,6 +120,7 @@ impl Default for Settings {
             clips: true,
             clip_secs: 30,
             promo: false,
+            record_tab: false,
             stats: true,
             onboarded: false,
         }
@@ -183,6 +185,7 @@ impl Settings {
                 ("mic_source", v) if v.is_empty() || crate::mics::valid_name(v) => s.mic_source = v.to_string(),
                 ("clips", v) => s.clips = v == "true",
                 ("promo", v) => s.promo = v == "true",
+                ("record_tab", v) => s.record_tab = v == "true",
                 ("stats", v) => s.stats = v == "true",
                 ("onboarded", v) => s.onboarded = v == "true",
                 // Older configs turned clips off with the length.
@@ -219,7 +222,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "shape={}\neye={}\ndominant={}\nquality={}\nfps={}\ncodec={}\nformat={}\nremux={}\nfolder={}\ngame_audio={}\nmic={}\nmic_source={}\nsplit_audio={}\nclips={}\nclip={}\npromo={}\nstats={}\nonboarded={}\n",
+            "shape={}\neye={}\ndominant={}\nquality={}\nfps={}\ncodec={}\nformat={}\nremux={}\nfolder={}\ngame_audio={}\nmic={}\nmic_source={}\nsplit_audio={}\nclips={}\nclip={}\npromo={}\nrecord_tab={}\nstats={}\nonboarded={}\n",
             match self.shape {
                 Shape::Wide => "wide",
                 Shape::Square => "square",
@@ -259,6 +262,7 @@ impl Settings {
             self.clips,
             self.clip_secs,
             self.promo,
+            self.record_tab,
             self.stats,
             self.onboarded
         )
@@ -341,6 +345,7 @@ impl Settings {
                 Codec::H264 => "h264",
             }),
             ("format", self.format.ext()),
+            ("record_tab", on(self.record_tab)),
             ("clips", on(self.clips)),
             ("mic", on(self.mic)),
             ("split", on(self.splits_audio())),
@@ -520,9 +525,9 @@ mod tests {
 
     #[test]
     fn the_stats_ping_gets_the_settings_in_the_services_words() {
-        let s = Settings { shape: Shape::BothEyes, eye: Eye::Both, mic: false, clips: false, format: Format::Mkv, fps: FrameRate::Sixty, stats: false, ..Settings::default() };
+        let s = Settings { shape: Shape::BothEyes, eye: Eye::Both, mic: false, clips: false, format: Format::Mkv, fps: FrameRate::Sixty, record_tab: true, stats: false, ..Settings::default() };
         let said: Vec<String> = s.for_stats(false).iter().map(|(k, v)| format!("{k}={v}")).collect();
-        assert_eq!(said.join(" "), "shape=both eye=both quality=high fps=60 codec=hevc format=mkv clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
+        assert_eq!(said.join(" "), "shape=both eye=both quality=high fps=60 codec=hevc format=mkv record_tab=on clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
         assert_eq!(Settings::parse(&s.text()), s);
     }
 

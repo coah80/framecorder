@@ -101,6 +101,7 @@ pub enum Action {
     MicSource(usize),
     SplitAudio,
     Promo,
+    RecordTab,
     Stats,
     /// Replay buffer length.
     ClipLength(u32),

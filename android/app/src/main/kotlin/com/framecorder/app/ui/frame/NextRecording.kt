@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -94,7 +96,7 @@ private val Codecs = listOf("hevc" to "HEVC", "h264" to "H.264")
 private val Formats = listOf("mp4" to "hybrid MP4", "mkv" to "MKV")
 
 /** What the headset uses when nothing's been read from it yet. */
-private val Defaults = RecordingSettings("wide", "high", "auto", gameAudio = true, mic = true, clips = true, clipSecs = 30u, eye = null, dominant = null, panels = null, splitAudio = null, micSource = null, mics = null, codec = null, format = null, remux = null, folder = null, folders = null)
+private val Defaults = RecordingSettings("wide", "high", "auto", gameAudio = true, mic = true, clips = true, clipSecs = 30u, eye = null, dominant = null, panels = null, splitAudio = null, micSource = null, mics = null, codec = null, format = null, remux = null, recordTab = null, folder = null, folders = null)
 
 private fun mbps(quality: String) = when (quality) {
     "standard" -> 20
@@ -186,7 +188,7 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
     if (more && settings != null) {
         ModalBottomSheet(onDismissRequest = { more = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(
-                Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(dotted("next recording"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 8.dp, bottom = 14.dp))
@@ -235,6 +237,9 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
                 Column(
                     Modifier.fillMaxWidth().clip(segmentShape(sound, groups, outer = 20.dp)).background(MaterialTheme.colorScheme.surfaceContainer),
                 ) {
+                    settings.recordTab?.let { on ->
+                        Toggle("record the framecorder tab", on) { onChange(RecordingPatch(recordTab = it)) }
+                    }
                     Toggle("game audio", settings.gameAudio) { onChange(RecordingPatch(gameAudio = it)) }
                     Toggle("mic", settings.mic) { onChange(RecordingPatch(mic = it)) }
                     // older headsets can't split, and splitting needs both

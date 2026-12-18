@@ -101,6 +101,8 @@ pub struct Recording {
     /// Recordings in mkv come out as mp4 once they're done.
     #[serde(default)]
     pub remux: Option<bool>,
+    #[serde(default)]
+    pub record_tab: Option<bool>,
     /// Where recordings go, a path from `folders`, empty for ~/Videos/framecorder.
     /// Older headsets can't pick.
     #[serde(default)]
@@ -161,6 +163,8 @@ pub struct RecordingPatch {
     pub format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remux: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_tab: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }

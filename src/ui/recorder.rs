@@ -89,20 +89,18 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Starts paused; `set_paused(false)` once our tab is out of view. `panel`
-    /// is whether it may read the panels, see `Settings::recorder_args`.
     pub fn start(settings: &Settings, panel: bool) -> Result<Self> {
         if let Ok(folder) = settings.folder() {
             super::settings::finish_leftovers(&folder);
         }
-        Self::spawn(settings.recorder_args(panel), settings.clipping(), "recorder")
+        Self::spawn(settings.recorder_args(panel), settings.clipping(), !settings.record_tab, "recorder")
     }
 
-    pub fn start_view(view: &str, args: Vec<String>) -> Result<Self> {
-        Self::spawn(args, None, &format!("recorder-{view}"))
+    pub fn start_view(view: &str, args: Vec<String>, paused: bool) -> Result<Self> {
+        Self::spawn(args, None, paused, &format!("recorder-{view}"))
     }
 
-    fn spawn(args: Vec<String>, replay: Option<u32>, log_name: &str) -> Result<Self> {
+    fn spawn(args: Vec<String>, replay: Option<u32>, paused: bool, log_name: &str) -> Result<Self> {
         let exe = std::env::current_exe()?.with_file_name("framecorder");
         let log = log_path(log_name)?;
         let log_file = File::create(&log).with_context(|| format!("creating {}", log.display()))?;
@@ -111,7 +109,10 @@ impl Recorder {
         if let Some(secs) = replay {
             cmd.args(["--replay", &secs.to_string()]);
         }
-        cmd.args(&args).args(["--control", "--start-paused"]);
+        cmd.args(&args).arg("--control");
+        if paused {
+            cmd.arg("--start-paused");
+        }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_file).env("RUST_LOG", "info");
         unsafe {
             cmd.pre_exec(|| {
@@ -138,7 +139,7 @@ impl Recorder {
             }
         })?;
 
-        Ok(Self { stdin: child.stdin.take(), child, events, log, args, replay, paused: true, live: false, quitting: None })
+        Ok(Self { stdin: child.stdin.take(), child, events, log, args, replay, paused, live: false, quitting: None })
     }
 
     fn send(&mut self, line: &str) {

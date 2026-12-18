@@ -52,6 +52,7 @@ fn defaults() -> Recording {
         codec: None,
         format: None,
         remux: None,
+        record_tab: None,
         folder: None,
         folders: None,
     }
@@ -686,6 +687,17 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
             with(|r, i| Recording { clips: i > 0, clip: if i > 0 { LENGTHS[i].0 } else { r.clip }, ..r.clone() }),
             cx,
         )))
+        .when_some(r.record_tab, |d, on| {
+            d.child(setting(false, "dashboard", None).child(toggle(
+                &fp,
+                "record-tab",
+                "record the framecorder tab",
+                on,
+                enabled,
+                with(|r, _| Recording { record_tab: r.record_tab.map(|on| !on), ..r.clone() }),
+                cx,
+            )))
+        })
         .child(setting(false, "quality", Some(format!("{} Mbit/s", mbps(&r.quality)))).child(choices(
             &fp,
             "quality",

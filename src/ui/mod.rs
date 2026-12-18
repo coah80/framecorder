@@ -820,6 +820,7 @@ impl App {
             Action::Mic => s.mic = !s.mic,
             Action::SplitAudio => s.split_audio = !s.split_audio,
             Action::Promo => s.promo = !s.promo,
+            Action::RecordTab => s.record_tab = !s.record_tab,
             Action::Stats => s.stats = !s.stats,
             Action::MicSource(i) => {
                 let Some(mic) = self.mics.list.get(i) else { return };
@@ -981,9 +982,8 @@ impl App {
 
     fn start_extras(&mut self, path: &Path, paused: bool) {
         for (view, args) in self.settings.promo_extras(self.unlocked) {
-            match Recorder::start_view(view, args) {
+            match Recorder::start_view(view, args, paused) {
                 Ok(mut r) => {
-                    r.set_paused(paused);
                     r.record(&settings::promo_file(path, view));
                     self.extras.push((view, r));
                 }
@@ -1091,7 +1091,7 @@ impl App {
             self.tab_hidden_at = Some(Instant::now());
         }
         let Some(r) = &mut self.recorder else { return };
-        let want_paused = tab_visible || self.tab_hidden_at.is_some_and(|t| t.elapsed() < RESUME_DELAY);
+        let want_paused = !self.settings.record_tab && (tab_visible || self.tab_hidden_at.is_some_and(|t| t.elapsed() < RESUME_DELAY));
         if r.paused() != want_paused {
             r.set_paused(want_paused);
             for (_, view) in &mut self.extras {
@@ -1176,7 +1176,7 @@ impl App {
                     self.toast = Some(("Recording, it's all in there".into(), true));
                 }
                 recorder::Event::Failed { kind, message } => {
-                    let message = if message.contains("no video was recorded") {
+                    let message = if !self.settings.record_tab && message.contains("no video was recorded") {
                         "Nothing recorded, you never left this tab".to_string()
                     } else {
                         message
@@ -1263,6 +1263,7 @@ impl App {
                 return Err("applying your settings, try Record again in a moment");
             }
         }
+        self.auto_pause(self.tab_hidden_at.is_none());
         Ok(())
     }
 
