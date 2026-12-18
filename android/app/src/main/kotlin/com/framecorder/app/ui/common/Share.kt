@@ -34,26 +34,35 @@ fun sendIntent(videos: List<Pair<Uri, String>>, title: String): Intent {
     } else {
         Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(videos.map { it.first }))
     }
-    val types = videos.map { videoMime(it.second) }.distinct()
+    val types = videos.map { mediaMime(it.second) }.distinct()
     val clip = ClipData(firstName, types.toTypedArray(), ClipData.Item(first))
     videos.drop(1).forEach { (uri, _) -> clip.addItem(ClipData.Item(uri)) }
     send.clipData = clip
     return send
-        .setType(types.singleOrNull() ?: "video/*")
+        .setType(types.singleOrNull() ?: if ("image/png" in types) "*/*" else "video/*")
         .putExtra(Intent.EXTRA_TITLE, title)
         .putExtra(Intent.EXTRA_SUBJECT, title)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
-/** What a video is by its name: the recorder saves .mp4 or .mkv. */
-fun videoMime(name: String): String = if (name.endsWith(".mkv", ignoreCase = true)) "video/x-matroska" else "video/mp4"
+fun mediaMime(name: String): String = when (name.substringAfterLast('.').lowercase()) {
+    "png" -> "image/png"
+    "mkv" -> "video/x-matroska"
+    else -> "video/mp4"
+}
 
-/** "clip", "recording", "3 clips", "3 recordings", "3 videos" when they're mixed. */
+fun incoming(id: String) = when (id.firstOrNull()) {
+    'r' -> "a recording"
+    's' -> "a screenshot"
+    else -> "a clip"
+}
+
 fun what(clips: List<Clip>): String {
     val n = clips.size
     val word = when {
-        clips.all { it.kind == "clip" } -> "clip"
-        clips.none { it.kind == "clip" } -> "recording"
+        clips.isEmpty() -> "file"
+        clips.all { it.kind == clips.first().kind } -> clips.first().kind
+        clips.any { it.kind == "screenshot" } -> "file"
         else -> "video"
     }
     return if (n == 1) word else "$n ${word}s"

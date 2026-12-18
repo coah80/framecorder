@@ -3,4 +3,5 @@
     <cache-path name="trims" path="trims/" />
     <!-- the saved videos, so a share carries the file name -->
     <external-path name="videos" path="Movies/framecorder/" />
+    <external-path name="screenshots" path="Pictures/Framecorder/" />
 </paths>

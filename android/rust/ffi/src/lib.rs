@@ -125,7 +125,6 @@ pub struct Clip {
     pub host: String,
     pub id: String,
     pub name: String,
-    /// "clip" or "recording".
     pub kind: String,
     pub size: i64,
     /// Unix seconds, when the Frame saved it.
@@ -207,6 +206,7 @@ pub struct RemoteState {
     pub clip_secs: Option<u32>,
     /// A clip can be saved right now.
     pub clip_ready: bool,
+    pub screenshots: bool,
     /// How many apps are watching live; null on headsets too old for live
     /// view and blended eyes.
     pub live_viewers: Option<u32>,
@@ -222,6 +222,7 @@ impl From<&api::Remote> for RemoteState {
             elapsed_ms: r.elapsed_ms,
             clip_secs: r.clips,
             clip_ready: r.clip_ready,
+            screenshots: r.screenshots,
             live_viewers: r.live_viewers,
         }
     }
@@ -438,7 +439,7 @@ struct GallerySink {
 
 impl GallerySink {
     fn subdir(clip: &RemoteClip) -> String {
-        if clip.kind == "clip" { "clips" } else { "" }.into()
+        clip.subdir().into()
     }
 }
 
@@ -888,6 +889,8 @@ mod tests {
         clip.kind = "clip".into();
         assert_eq!(GallerySink::subdir(&clip), "clips");
         let replay = sink.staging(&host, &clip);
+        let screenshot = RemoteClip { kind: "screenshot".into(), name: "test.png".into(), ..clip.clone() };
+        assert_eq!(GallerySink::subdir(&screenshot), "screenshots");
         assert_ne!(recording, replay);
         clip.id = "../../a/b".into();
         let slash = sink.staging(&host, &clip);

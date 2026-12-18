@@ -1,7 +1,7 @@
 {
   "controller_type": "frame_controller",
   "name": "framecorder defaults",
-  "description": "hold the left thumbstick down to clip",
+  "description": "hold the left thumbstick to clip or the right to take a screenshot",
   "bindings": {
     "/actions/framecorder": {
       "sources": [
@@ -13,12 +13,25 @@
               "output": "/actions/framecorder/in/clip"
             }
           }
+        },
+        {
+          "path": "/user/hand/right/input/thumbstick",
+          "mode": "button",
+          "inputs": {
+            "long": {
+              "output": "/actions/framecorder/in/screenshot"
+            }
+          }
         }
       ],
       "haptics": [
         {
           "output": "/actions/framecorder/out/haptic",
           "path": "/user/hand/left/output/haptic"
+        },
+        {
+          "output": "/actions/framecorder/out/screenshot_haptic",
+          "path": "/user/hand/right/output/haptic"
         }
       ]
     }

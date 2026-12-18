@@ -155,7 +155,7 @@ pub struct Clip {
     /// the fingerprint of the frame it came from
     pub host: String,
     pub name: String,
-    pub is_clip: bool,
+    pub kind: String,
     pub size: u64,
     pub created: i64,
     pub duration_s: Option<f64>,
@@ -170,7 +170,7 @@ impl Clip {
             key: e.key(),
             host: e.host.clone(),
             name: e.name.clone(),
-            is_clip: e.kind == "clip",
+            kind: e.kind.clone(),
             size: e.size,
             created: e.created,
             duration_s: e.duration_s,

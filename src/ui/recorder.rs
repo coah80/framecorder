@@ -22,6 +22,7 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 pub enum Kind {
     Recording,
     Clip,
+    Screenshot,
 }
 
 /// What the recorder says on stdout.
@@ -44,6 +45,7 @@ pub fn parse_event(line: &str) -> Option<Event> {
     let kind = |k: &str| match k {
         "recording" => Some(Kind::Recording),
         "clip" => Some(Kind::Clip),
+        "screenshot" => Some(Kind::Screenshot),
         _ => None,
     };
     match word {
@@ -86,6 +88,34 @@ pub struct Recorder {
     paused: bool,
     live: bool,
     quitting: Option<Instant>,
+}
+
+pub enum Screenshot {
+    Waiting,
+    Saving,
+    Standalone(std::thread::JoinHandle<Result<()>>),
+}
+
+impl Screenshot {
+    pub fn standalone(settings: &Settings, panel: bool, path: PathBuf) -> Result<Self> {
+        let exe = std::env::current_exe()?.with_file_name("framecorder");
+        let args = settings.recorder_args(panel);
+        let job = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+            let output = Command::new(exe).args(args).arg("--screenshot").arg(path).output()?;
+            if !output.status.success() {
+                let text = String::from_utf8_lossy(&output.stderr);
+                anyhow::bail!("{}", error_message(&text));
+            }
+            Ok(())
+        })?;
+        Ok(Self::Standalone(job))
+    }
+}
+
+fn error_message(text: &str) -> String {
+    let line = text.lines().rev().find(|l| l.contains("ERROR"))
+        .or_else(|| text.lines().last()).unwrap_or("the recorder stopped unexpectedly");
+    line.split_once("] ").map_or(line, |(_, m)| m).trim().to_string()
 }
 
 impl Recorder {
@@ -142,11 +172,12 @@ impl Recorder {
         Ok(Self { stdin: child.stdin.take(), child, events, log, args, replay, paused, live: false, quitting: None })
     }
 
-    fn send(&mut self, line: &str) {
+    fn send(&mut self, line: &str) -> bool {
         let ok = self.stdin.as_mut().is_some_and(|s| writeln!(s, "{line}").and_then(|_| s.flush()).is_ok());
         if !ok {
             log::warn!("couldn't tell the recorder to {line}");
         }
+        ok
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -176,6 +207,11 @@ impl Recorder {
 
     pub fn record(&mut self, path: &Path) {
         self.send(&format!("record {}", path.display()));
+    }
+
+    pub fn screenshot(&mut self, path: &Path) -> Result<()> {
+        anyhow::ensure!(self.send(&format!("screenshot {}", path.display())), "Recorder stopped");
+        Ok(())
     }
 
     pub fn stop_record(&mut self) {
@@ -245,13 +281,7 @@ impl Recorder {
     /// The recorder's last complaint, for showing in the UI.
     fn last_error(&self) -> String {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
-        let line = text
-            .lines()
-            .rev()
-            .find(|l| l.contains("ERROR"))
-            .or_else(|| text.lines().last())
-            .unwrap_or("the recorder stopped unexpectedly");
-        line.split_once("] ").map_or(line, |(_, m)| m).trim().to_string()
+        error_message(&text)
     }
 
     /// Stops and waits, for when the UI itself is shutting down.
@@ -376,6 +406,35 @@ mod tests {
         assert!(result.contains("try Record again"), "{result}");
         assert!(app.recording.is_none());
         assert_eq!(output.stdout, b"quit\n");
+    }
+
+    #[test]
+    fn screenshot_waits_for_the_tab_without_restarting_the_recording() {
+        let settings = Settings { onboarded: true, clips: false, record_tab: false, ..Settings::default() };
+        let mut app = super::super::App::new(settings.clone(), true, false);
+        let (recorder, events) = test_recorder(&settings);
+        app.recorder = Some(recorder);
+        app.toggle_recording();
+        app.auto_pause(true);
+        app.request_screenshot();
+        app.check_screenshot();
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting)));
+        app.auto_pause(false);
+        app.check_screenshot();
+        assert!(matches!(app.screenshot, Some(Screenshot::Waiting)));
+        app.tab_hidden_at = Some(Instant::now() - super::super::RESUME_DELAY);
+        app.auto_pause(false);
+        app.check_screenshot();
+        events.send(parse_event("saved screenshot 512 0 /tmp/a b.png").unwrap()).unwrap();
+        app.check_recorder();
+        assert_eq!(app.buzz, Some(Kind::Screenshot));
+        assert!(app.screenshot.is_none());
+        assert!(app.recording.as_ref().unwrap().running_since.is_some());
+        let mut recorder = app.recorder.take().unwrap();
+        recorder.stdin = None;
+        let output = String::from_utf8(recorder.child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(output.contains("\npause\nresume\nscreenshot "));
+        assert!(output.contains("/screenshots/") && output.ends_with(".png\n"));
     }
 
     #[test]

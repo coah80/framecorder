@@ -75,7 +75,7 @@ fn confirm(app: &FrameApp, s: &Status, cx: &mut Context<FrameApp>) -> impl IntoE
                 .gap(px(2.))
                 .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::RED)).child(format!("unpair {}?", s.name)))
                 .child(div().text_size(px(12.)).text_color(c(theme::SUBTEXT1)).child(
-                    "clips already on this computer stay.",
+                    "files already on this computer stay.",
                 )),
         )
         .child(
@@ -169,7 +169,7 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                 })
                 .child(
                     row(app.autostart.is_none() && app.tray.is_none() && !app.demo)
-                        .child(name("say when a clip lands"))
+                        .child(name("say when a file lands"))
                         .child(switch("notify", app.notify).on_click(cx.listener(|app, _, _, cx| app.set_notify(!app.notify, cx)))),
                 )
                 .child(
@@ -214,7 +214,7 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().font_weight(FontWeight::MEDIUM).child("clips are saved to"))
+                .child(div().font_weight(FontWeight::MEDIUM).child("files are saved to"))
                 .child(
                     data(short_path(&app.core.download_dir))
                         .truncate()

@@ -2,7 +2,7 @@
 
 this is the long version of "how it works" from the readme: how framecorder gets the picture off the frame's panels, turns it into a normal flat video, and writes it out with audio, without costing the game anything you'd notice.
 
-the short version: it reads the exact buffer the vr compositor is sending to the panels, un-warps one eye (or blends both) with a single compute shader, and hands the result straight to the hardware encoder. pixels never touch the cpu, and nothing gets copied.
+the short version: it reads the exact buffer the vr compositor is sending to the panels, un-warps one eye (or blends both) with a single compute shader, and hands the result straight to the hardware encoder. video frames stay off the cpu.
 
 ```
  vr compositor ──► scanout buffer (what the panels show, both eyes, lens-warped)
@@ -117,6 +117,12 @@ the snapdragon's hardware encoder (qcom iris) is driven directly through the v4l
 - if opening the encoder returns EBUSY, EAGAIN or EEXIST, the recorder retries every 200 ms for up to 2 seconds. that gives the driver time to close the previous session. if it still refuses, the recorder names the processes it can see holding the encoder open. if it finds none, it suggests restarting the headset.
 
 encoded packets come out of mmapped buffers and go off to the session thread. the capture loop itself never touches a file.
+
+### screenshots
+
+a screenshot takes the next frame the shader produces, before video compression. with `--control` the recorder has one extra nv12 buffer. a worker holds the chosen buffer while it reads the visible rows, converts limited-range bt.709 to rgb and writes a png one row at a time. the other three buffers stay available to video. a paused recorder can run the shader once without queueing video or advancing the recording. the tab waits through the same fade as recording unless "Record this tab" is on.
+
+when nothing is capturing, the tab runs `--screenshot` in a separate process. it needs one buffer and skips the audio and video encoders. either way the writer renames `.png.part` to `.png` when it's done. the sync service watches the `screenshots` folder and includes its files in listings and events only for apps that send `X-Framecorder-Screenshots: 1`.
 
 ## 7. audio
 

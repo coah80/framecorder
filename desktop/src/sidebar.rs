@@ -32,7 +32,7 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(nav(app, cx, Page::Clips, "clips", "clips", clips_badge))
+                .child(nav(app, cx, Page::Clips, "library", "clips", clips_badge))
                 .child(nav(app, cx, Page::Frame, "frame", "headset", rec_badge))
                 .child(nav(app, cx, Page::Live, "live", "live", live_badge))
                 .child(nav(app, cx, Page::Settings, "settings", "settings", None)),
@@ -253,7 +253,7 @@ fn actions(app: &FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElement {
     div()
         .flex()
         .gap(px(6.))
-        .child(button("open-folder", "folder", "open the clips folder", false).on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
+        .child(button("open-folder", "folder", "open the save folder", false).on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
         .child(button("join-discord", "discord", "join the discord", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(DISCORD))))
         .child(button("report-issue", "bug", "report an issue", app.page == Page::Report).on_click(cx.listener(|app, _, _, cx| app.open_report(cx))))
 }

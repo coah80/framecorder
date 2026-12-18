@@ -22,8 +22,8 @@ const SHAPES: [(&str, &str); 4] = [("wide", "16:9"), ("square", "1:1"), ("tall",
 const EYES: [(&str, Option<&str>, &str); 4] = [
     ("left", None, "left eye"),
     ("right", None, "right eye"),
-    ("both", Some("left"), "both, left dominant"),
-    ("both", Some("right"), "both, right dominant"),
+    ("both", Some("left"), "both · left"),
+    ("both", Some("right"), "both · right"),
 ];
 const EYES_OLD: [(&str, Option<&str>, &str); 3] = [("left", None, "left eye"), ("right", None, "right eye"), ("both", None, "both eyes blended")];
 /// 0 is clips off
@@ -156,8 +156,11 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
 fn here(clips: &[Clip], fingerprint: &str) -> Div {
     let mine: Vec<&Clip> = clips.iter().filter(|c| c.host == fingerprint).collect();
     let total: u64 = mine.iter().map(|c| c.size).sum();
-    let clip_bytes: u64 = mine.iter().filter(|c| c.is_clip).map(|c| c.size).sum();
-    let share = if total > 0 { (clip_bytes as f32 / total as f32).clamp(0., 1.) } else { 0. };
+    let groups = [("clip", theme::MAUVE), ("recording", theme::SUBTEXT0), ("screenshot", theme::GREEN)]
+        .map(|(kind, color)| {
+            let bytes: u64 = mine.iter().filter(|c| c.kind == kind).map(|c| c.size).sum();
+            (kind, color, bytes)
+        });
     let legend = |color: u32, text: String| {
         div()
             .flex()
@@ -177,8 +180,8 @@ fn here(clips: &[Clip], fingerprint: &str) -> Div {
             div().flex().items_center().justify_between().gap(px(12.)).child(label("on this computer").flex_none()).child(
                 data(match mine.len() {
                     0 => "nothing yet".to_string(),
-                    1 => format!("1 video · {}", format::size(total)),
-                    n => format!("{n} videos · {}", format::size(total)),
+                    1 => format!("1 file · {}", format::size(total)),
+                    n => format!("{n} files · {}", format::size(total)),
                 })
                 .min_w_0()
                 .truncate()
@@ -192,20 +195,18 @@ fn here(clips: &[Clip], fingerprint: &str) -> Div {
                     .flex()
                     .h(px(8.))
                     .gap(px(3.))
-                    .when(share > 0., |d| d.child(div().h_full().w(relative(share)).rounded_full().bg(c(theme::MAUVE))))
-                    .when(share < 1., |d| {
-                        d.child(div().h_full().w(relative(1. - share)).rounded_full().bg(a(theme::TEXT, 0.35)))
-                    }),
+                    .children(groups.iter().filter(|g| g.2 > 0).map(|&(_, color, bytes)| {
+                        div().h_full().w(relative(bytes as f32 / total as f32)).rounded_full().bg(c(color))
+                    })),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(16.))
-                    .when(clip_bytes > 0, |d| d.child(legend(theme::MAUVE, format!("clips {}", format::size(clip_bytes)))))
-                    .when(total > clip_bytes, |d| {
-                        d.child(legend(theme::SUBTEXT0, format!("recordings {}", format::size(total - clip_bytes))))
-                    }),
+                    .gap(px(12.))
+                    .children(groups.iter().filter(|g| g.2 > 0).map(|&(kind, color, bytes)| {
+                        legend(color, format!("{kind}s {}", format::size(bytes)))
+                    })),
             )
         })
 }
@@ -393,13 +394,23 @@ fn now(
                 let usable = remote.is_some_and(|r| r.available && r.ready);
                 let can_clip = usable && remote.is_some_and(|r| r.clip_ready && !r.recording);
                 let clips_off = usable && remote.is_some_and(|r| r.clips.is_none());
-                vec![
-                    record_button(&fp, recording, usable && sending.is_none(), sending.is_some_and(|w| w != "clip"), cx)
+                let mut buttons = vec![
+                    record_button(&fp, recording, usable && sending.is_none(), matches!(sending, Some("record" | "stop")), cx)
                         .into_any_element(),
                     clip_button(&fp, clips_off, can_clip && sending.is_none(), sending == Some("clip"), cx)
                         .into_any_element(),
                     mic_button(&fp, settings, cx).into_any_element(),
-                ]
+                ];
+                if remote.is_some_and(|r| r.screenshots) {
+                    let button = outline("screenshot", if sending == Some("screenshot") { "requesting…" } else { "screenshot" }).h(px(44.));
+                    let button = if usable && sending.is_none() {
+                        button.on_click(cx.listener(move |app, _, _, cx| app.command(&fp, "screenshot", false, cx)))
+                    } else {
+                        button.opacity(0.45)
+                    };
+                    buttons.push(button.into_any_element());
+                }
+                buttons
             }
             State::Connecting => vec![],
             State::Unreachable | State::Full => vec![
@@ -574,7 +585,7 @@ fn headset(connected: bool, about: Option<&About>, narrow: bool) -> Div {
                                 .text_size(px(12.))
                                 .text_color(c(theme::SUBTEXT0))
                                 .child(dot(theme::MAUVE, false).size(px(8.)))
-                                .child(format!("framecorder videos {}", format::size(st.videos))),
+                                .child(format!("framecorder files {}", format::size(st.videos))),
                         )
                         .child(
                             data(format!("{} free of {}", format::size(st.free), format::size(st.total)))

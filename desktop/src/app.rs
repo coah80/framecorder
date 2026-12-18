@@ -40,6 +40,7 @@ pub enum Filter {
     All,
     Clip,
     Recording,
+    Screenshot,
 }
 
 pub enum Thumb {
@@ -121,6 +122,7 @@ pub struct FrameApp {
     pub search: FocusHandle,
     /// the library itself holds the keyboard when nothing else does, for ctrl+f
     pub library: FocusHandle,
+    pub screenshot: Option<PathBuf>,
     /// the gallery's scrolling, so a drag can scroll it at the edges
     pub gallery: ScrollHandle,
     pub selection: Selection,
@@ -295,6 +297,7 @@ impl FrameApp {
             query: String::new(),
             search: cx.focus_handle(),
             library: cx.focus_handle(),
+            screenshot: None,
             gallery: ScrollHandle::new(),
             selection: Selection::new(),
             statuses: Vec::new(),
@@ -415,16 +418,13 @@ impl FrameApp {
 
     // thumbnails
 
-    fn request_thumbs(&mut self, cx: &mut Context<Self>) {
-        if !self.ffmpeg {
-            return;
-        }
+    pub fn request_thumbs(&mut self, cx: &mut Context<Self>) {
         let dir = thumbs::dir();
         let jobs: Vec<_> = self
             .clips
             .iter()
-            .filter(|c| !self.thumbs.contains_key(&c.key))
-            .map(|c| (c.key.clone(), c.location.clone(), thumbs::path_for(&dir, &c.key)))
+            .filter(|c| (self.ffmpeg || c.kind == "screenshot") && !self.thumbs.contains_key(&c.key))
+            .map(|c| (c.key.clone(), c.location.clone(), thumbs::path_for(&dir, &c.key, c.kind == "screenshot")))
             .collect();
         if jobs.is_empty() {
             return;
@@ -452,7 +452,7 @@ impl FrameApp {
 
     /// "clip from sam's frame", with open and show in folder
     fn say_it_landed(&self, e: &Entry, cx: &mut Context<Self>) {
-        let what = if e.kind == "clip" { "clip" } else { "recording" };
+        let what = &e.kind;
         let from = self.statuses.iter().find(|s| s.fingerprint == e.host).map(|s| s.name.as_str()).unwrap_or("your frame");
         let body: Vec<String> = e.duration_s.map(format::length).into_iter().chain([format::size(e.size)]).collect();
         let action = |id: &str, label: &str| SystemNotificationAction { id: id.into(), label: label.into() };
@@ -516,7 +516,12 @@ impl FrameApp {
     pub fn open_clip(&mut self, clip: &Clip, cx: &mut Context<Self>) {
         if clip.location.exists() {
             log::info!("opening {}", clip.location.display());
-            cx.open_with_system(&clip.location);
+            if clip.kind == "screenshot" {
+                self.screenshot = Some(clip.location.clone());
+                cx.notify();
+            } else {
+                cx.open_with_system(&clip.location);
+            }
         } else {
             self.drop_gone(cx);
         }
@@ -654,7 +659,7 @@ impl FrameApp {
         self.core.engine.retry_now();
         self.sync_tray();
         if saved && (changed || was_paused) {
-            self.toast(format!("new clips will save to {}", sidebar::short_path(&next_dir)), cx);
+            self.toast(format!("new files will save to {}", sidebar::short_path(&next_dir)), cx);
         }
         cx.notify();
     }
@@ -1333,7 +1338,9 @@ pub fn narrow(window: &Window) -> bool {
 
 impl Render for FrameApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.page == Page::Live && self.showing_fullscreen(window, cx) {
+        let body = if let Some(path) = &self.screenshot {
+            clips::lightbox(self, path, window, cx)
+        } else if self.page == Page::Live && self.showing_fullscreen(window, cx) {
             live::fullscreen(self, window, cx)
         } else if self.page == Page::Pair {
             pair::render(self, window, cx).into_any_element()

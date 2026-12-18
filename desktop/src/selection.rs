@@ -116,14 +116,14 @@ fn edge_step(top: f32, bottom: f32, y: f32) -> f32 {
     }
 }
 
-/// "3 clips", "2 recordings", "5 clips and recordings"
 fn what(clips: &[Clip]) -> String {
     let n = clips.len();
-    let (clip, rec) = (n == 1, clips.iter().filter(|c| c.is_clip).count());
-    match (rec, n - rec) {
-        (_, 0) => format!("{n} clip{}", if clip { "" } else { "s" }),
-        (0, _) => format!("{n} recording{}", if clip { "" } else { "s" }),
-        _ => format!("{n} clips and recordings"),
+    if let Some(first) = clips.first().filter(|first| clips.iter().all(|c| c.kind == first.kind)) {
+        format!("{n} {}{}", first.kind, if n == 1 { "" } else { "s" })
+    } else if clips.iter().any(|c| c.kind == "screenshot") {
+        format!("{n} files")
+    } else {
+        format!("{n} clips and recordings")
     }
 }
 
@@ -545,7 +545,7 @@ mod tests {
             key: "k".into(),
             host: "h".into(),
             name: "n".into(),
-            is_clip,
+            kind: if is_clip { "clip" } else { "recording" }.into(),
             size: 48_000_000,
             created: 0,
             duration_s: None,

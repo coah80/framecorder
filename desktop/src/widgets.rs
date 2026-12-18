@@ -81,11 +81,11 @@ pub fn chip(text: &str, bg: Rgba, fg: Rgba) -> Div {
         .child(text.to_string())
 }
 
-pub fn kind_chip(is_clip: bool) -> Div {
-    if is_clip {
-        chip("clip", a(theme::MAUVE, 0.12), c(theme::MAUVE))
-    } else {
-        chip("recording", a(0x6c7086, 0.2), c(theme::SUBTEXT1))
+pub fn kind_chip(kind: &str) -> Div {
+    match kind {
+        "clip" => chip(kind, a(theme::MAUVE, 0.12), c(theme::MAUVE)),
+        "screenshot" => chip(kind, a(theme::GREEN, 0.12), c(theme::GREEN)),
+        _ => chip(kind, a(0x6c7086, 0.2), c(theme::SUBTEXT1)),
     }
 }
 

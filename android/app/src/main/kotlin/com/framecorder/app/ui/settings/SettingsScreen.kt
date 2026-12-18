@@ -135,7 +135,7 @@ fun SettingsScreen(hub: SyncHub, prefs: Prefs, appUpdate: AppUpdate, onFrame: (S
             }
             item {
                 SegmentRow(
-                    1, syncRows, "clip notifications",
+                    1, syncRows, "download notifications",
                     subtitle = if (notifications) null else "off in android",
                     onClick = if (!notifications) {
                         { askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -174,7 +174,7 @@ fun SettingsScreen(hub: SyncHub, prefs: Prefs, appUpdate: AppUpdate, onFrame: (S
             item {
                 SegmentRow(
                     0, 5, "saved to",
-                    subtitle = "Movies/framecorder",
+                    subtitle = "Movies/framecorder · Pictures/Framecorder",
                     leading = { Icon(FcIcons.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                 )
             }

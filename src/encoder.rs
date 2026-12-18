@@ -482,9 +482,9 @@ impl Encoder {
 
     /// An input slot the GPU can write into, or None if the encoder is
     /// still chewing on all of them.
-    pub fn free_slot(&mut self) -> Result<Option<usize>> {
+    pub fn free_slot(&mut self, held: Option<usize>) -> Result<Option<usize>> {
         self.reclaim_outputs()?;
-        Ok(self.outputs.iter().position(|busy| !busy))
+        Ok(self.outputs.iter().enumerate().position(|(slot, busy)| !busy && Some(slot) != held))
     }
 
     fn reclaim_outputs(&mut self) -> Result<()> {

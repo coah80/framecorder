@@ -57,6 +57,7 @@ pub struct Remote {
     pub clips: Option<u32>,
     /// A clip can be saved right now.
     pub clip_ready: bool,
+    pub screenshots: bool,
     /// How many apps are watching live. Older headsets don't send it, and
     /// can't do live view or blended eyes either.
     pub live_viewers: Option<u32>,
@@ -183,6 +184,16 @@ pub struct RemoteClip {
     pub created: i64,
 }
 
+impl RemoteClip {
+    pub fn subdir(&self) -> &'static str {
+        match self.kind.as_str() {
+            "clip" => "clips",
+            "screenshot" => "screenshots",
+            _ => "",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Hello {
     pub name: String,
@@ -268,6 +279,7 @@ impl Client {
 
     fn build(addr: &str, verifier: Arc<PinnedVerifier>, app: &str) -> Result<Self, ApiError> {
         let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("X-Framecorder-Screenshots", reqwest::header::HeaderValue::from_static("1"));
         headers.insert("X-Framecorder-App", app.parse().map_err(|_| ApiError::Other("invalid app identity".into()))?);
         let http = reqwest::Client::builder()
             .default_headers(headers)

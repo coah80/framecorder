@@ -267,7 +267,7 @@ fun ClipThumbnail(clip: Clip, gallery: MediaGallery, modifier: Modifier = Modifi
         val p = picture
         if (p != null) {
             Image(p, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
+        } else if (clip.kind != "screenshot") {
             Icon(FcIcons.Play, contentDescription = null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(28.dp))
         }
     }

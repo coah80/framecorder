@@ -74,6 +74,7 @@ pub enum Screen {
 pub enum Action {
     Record,
     ClipNow,
+    Screenshot,
     /// Clips on or off.
     Clips,
     /// Opens settings on a section, or switches to it.
@@ -166,6 +167,7 @@ pub struct Model<'a> {
     pub sync: SyncView<'a>,
     /// A clip was just asked for, the button's taking a second off.
     pub clip_cooling: bool,
+    pub screenshot: Option<&'static str>,
     /// How many apps are watching the live view.
     pub live_viewers: usize,
     pub report: ReportView<'a>,

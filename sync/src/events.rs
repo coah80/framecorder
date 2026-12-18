@@ -11,17 +11,23 @@ const BACKLOG: usize = 64;
 
 #[derive(Default)]
 pub struct Hub {
-    subs: Mutex<Vec<(String, SyncSender<Arc<str>>)>>,
+    subs: Mutex<Vec<Subscriber>>,
+}
+
+struct Subscriber {
+    device: String,
+    screenshots: bool,
+    tx: SyncSender<Arc<str>>,
 }
 
 impl Hub {
     /// One stream per device. A new one replaces the old, which then ends,
     /// so a phone that roamed off and back doesn't leave a dead one behind.
-    pub fn subscribe(&self, device: &str) -> Receiver<Arc<str>> {
+    pub fn subscribe(&self, device: &str, screenshots: bool) -> Receiver<Arc<str>> {
         let (tx, rx) = sync_channel(BACKLOG);
         let mut subs = self.subs.lock().unwrap();
-        subs.retain(|(d, _)| d != device);
-        subs.push((device.to_string(), tx));
+        subs.retain(|s| s.device != device);
+        subs.push(Subscriber { device: device.into(), screenshots, tx });
         rx
     }
 
@@ -31,16 +37,16 @@ impl Hub {
     }
 
     pub fn send(&self, change: &Change) {
-        self.push(sse_message(change).into());
+        self.push(sse_message(change).into(), change.is_screenshot());
     }
 
     /// Anything that isn't a library change, like the tab starting to record.
     pub fn broadcast(&self, event: &str, data: &str) {
-        self.push(format!("event: {event}\ndata: {data}\n\n").into());
+        self.push(format!("event: {event}\ndata: {data}\n\n").into(), false);
     }
 
-    fn push(&self, msg: Arc<str>) {
-        self.subs.lock().unwrap().retain(|(_, tx)| match tx.try_send(msg.clone()) {
+    fn push(&self, msg: Arc<str>, screenshot: bool) {
+        self.subs.lock().unwrap().retain(|s| (screenshot && !s.screenshots) || match s.tx.try_send(msg.clone()) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
         });
@@ -66,9 +72,9 @@ mod tests {
     #[test]
     fn one_stream_per_device() {
         let hub = Hub::default();
-        let old = hub.subscribe("a");
-        let other = hub.subscribe("b");
-        let new = hub.subscribe("a");
+        let old = hub.subscribe("a", false);
+        let other = hub.subscribe("b", true);
+        let new = hub.subscribe("a", false);
         assert!(matches!(old.recv_timeout(Duration::from_millis(10)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)));
         hub.send(&Change::Removed("r-x".into()));
         assert!(new.try_recv().is_ok());
@@ -79,7 +85,7 @@ mod tests {
     #[test]
     fn slow_listeners_get_dropped() {
         let hub = Hub::default();
-        let _rx = hub.subscribe("a");
+        let _rx = hub.subscribe("a", false);
         for _ in 0..=BACKLOG {
             hub.send(&Change::Removed("r-x".into()));
         }

@@ -12,7 +12,17 @@
       "requirement": "optional"
     },
     {
+      "name": "/actions/framecorder/in/screenshot",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
       "name": "/actions/framecorder/out/haptic",
+      "type": "vibration",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/framecorder/out/screenshot_haptic",
       "type": "vibration",
       "requirement": "optional"
     }
@@ -28,7 +38,9 @@
       "language_tag": "en_US",
       "/actions/framecorder": "framecorder",
       "/actions/framecorder/in/clip": "Clip that",
-      "/actions/framecorder/out/haptic": "Clip saved buzz"
+      "/actions/framecorder/out/haptic": "Clip saved buzz",
+      "/actions/framecorder/in/screenshot": "Take screenshot",
+      "/actions/framecorder/out/screenshot_haptic": "Screenshot saved buzz"
     }
   ]
 }

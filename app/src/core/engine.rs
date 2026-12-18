@@ -1036,13 +1036,26 @@ pub fn prepare_folder(dir: &Path, create: bool) -> Result<(), String> {
             return Err("isn't a folder".into());
         }
     }
-    let clips = dir.join("clips");
-    if clips.exists() && !clips.is_dir() {
-        return Err("a file named clips is in the way".into());
-    }
     write_probe(dir)?;
-    if clips.is_dir() {
-        write_probe(&clips)?;
+    check_subdirs(dir, true)
+}
+
+const SUBDIRS: [&str; 2] = ["clips", "screenshots"];
+
+fn check_subdir(path: &Path) -> Result<(), String> {
+    if path.exists() && !path.is_dir() {
+        return Err(format!("a file named {} is in the way", path.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    Ok(())
+}
+
+fn check_subdirs(root: &Path, probe: bool) -> Result<(), String> {
+    for name in SUBDIRS {
+        let path = root.join(name);
+        check_subdir(&path)?;
+        if probe && path.is_dir() {
+            write_probe(&path)?;
+        }
     }
     Ok(())
 }
@@ -1083,12 +1096,7 @@ impl DirSink {
     }
 
     fn dir(&self, clip: &RemoteClip) -> PathBuf {
-        let root = self.root();
-        if clip.kind == "clip" {
-            root.join("clips")
-        } else {
-            root
-        }
+        self.root().join(clip.subdir())
     }
 }
 
@@ -1133,11 +1141,7 @@ impl Sink for DirSink {
         } else if root.exists() && !root.is_dir() {
             return Err("isn't a folder".into());
         }
-        let clips = root.join("clips");
-        if clips.exists() && !clips.is_dir() {
-            return Err("a file named clips is in the way".into());
-        }
-        Ok(())
+        check_subdirs(&root, false)
     }
 
     fn check_writable(&self) -> Result<(), String> {
@@ -1160,13 +1164,11 @@ impl Sink for DirSink {
             if parent == root {
                 return Ok(());
             }
-            if parent == root.join("clips") {
+            if SUBDIRS.iter().any(|name| parent == root.join(name)) {
                 if parent.is_dir() {
                     return Ok(());
                 }
-                if parent.exists() {
-                    return Err("a file named clips is in the way".into());
-                }
+                check_subdir(parent)?;
                 return match std::fs::create_dir(parent) {
                     Ok(()) => Ok(()),
                     Err(e) if e.kind() == ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
@@ -1182,8 +1184,8 @@ impl Sink for DirSink {
             if root.exists() && !root.is_dir() {
                 return Err("isn't a folder".into());
             }
-            if parent != root && parent.exists() && !parent.is_dir() {
-                return Err("a file named clips is in the way".into());
+            if parent != root {
+                check_subdir(parent)?;
             }
             std::fs::create_dir_all(parent).map_err(|e| plain_io_error(&e))
         }

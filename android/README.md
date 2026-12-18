@@ -1,6 +1,6 @@
 # framecorder for Android
 
-The phone side of framecorder: gets clips and recordings off your Steam Frame
+The phone side of framecorder: gets clips, recordings and screenshots off your Steam Frame
 over Wi-Fi, into the phone's gallery. Native Jetpack Compose with Material 3
 Expressive, on top of the same Rust sync core the desktop app runs
 (`../app/src/core`), through UniFFI.
@@ -26,15 +26,15 @@ running on it.** Anything saved meanwhile waits on the Frame and catches up.
   link). Android 17 asks for the local network permission first. Pairing
   a Frame again after it got a new certificate (a reinstall) keeps
   everything it already sent: nothing downloads twice.
-- **Syncing**: the core keeps an event stream open, downloads new clips within
+- **Syncing**: the core keeps an event stream open, downloads new files within
   a moment of them being saved, resumes with `Range` after a drop or a kill,
-  and hands finished files to MediaStore (`Movies/framecorder`, clips in
-  `/clips`). A foreground service (`dataSync`) keeps it going with the app
+  and hands finished files to MediaStore. Videos go to `Movies/framecorder`,
+  clips in `clips/`, and PNGs to `Pictures/Framecorder`. A foreground service (`dataSync`) keeps it going with the app
   closed, with a partial wake lock only while a download runs.
-- **Library**: just the clips, laid out like Google Photos. Square
+- **Library**: tap a video to play it or a screenshot to view it full screen. Square
   thumbnails the phone makes itself, packed tight in rounded blocks by day,
-  with only the length in the corner (and a red dot for recordings). Two
-  small chips filter clips and recordings, plus search, the current
+  with the length on videos and a red dot for recordings. There are
+  filters for clips, recordings and screenshots, plus search, the current
   download while one runs (wavy progress, size, data rate), and pull to
   retry. Scrolled, a frosted pill says which day you're on, and a fast
   scroller notched by day shows up at the side. A Frame that can't be
@@ -49,7 +49,7 @@ running on it.** Anything saved meanwhile waits on the Frame and catches up.
   the battery, or the recording's timer. Once a page scrolls, what goes
   under the status bar blurs progressively (Haze) instead of ending at a
   hard edge. Then the remote (record and stop
-  with a running timer, save clip, the mic), the settings for its next
+  with a running timer, save clip, screenshot, the mic), the settings for its next
   recording (shape, clip length, quality, frame rate, game audio and mic,
   saved on the headset through framecorder-sync), what's on this phone from
   it, the connection check, try again, unpair and pair another. When the

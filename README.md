@@ -18,7 +18,7 @@ measured on a steam frame (snapdragon 8 gen 3, adreno 750), 1920x1080 hevc:
 
 ## how it works
 
-pixels never touch the cpu.
+video pixels go straight from the gpu to the hardware encoder.
 
 1. wait for the display's vblank, look at which buffer the vr compositor is scanning out to the panels
 2. import that buffer into vulkan as-is (zero copy, compressed ubwc tiling and all)
@@ -64,9 +64,19 @@ old segments are freed as the buffer moves on, once no clip being saved still ne
 
 on the command line: `framecorder --replay 30 --control`, then type `clip` (or `record <file>`, `stop-record`, `pause`, `resume`, `quit`).
 
+## screenshots
+
+press and hold the right thumbstick, or hit **Screenshot** in the tab or a paired app. to pick another button, open settings, clips, **Change in SteamVR**. screenshots work even with clips off and during a recording.
+
+by default, if the framecorder tab is open, close it to take the shot. framecorder waits for the tab to fade out. turn on **Record this tab** under settings, general to include it and take the shot right away.
+
+each shot uses your video view and resolution and saves a png in `screenshots` inside your recordings folder. open **screenshots** in the app's library to see them. on android they're also in `Pictures/Framecorder`.
+
+from the command line, run `framecorder --screenshot shot.png` with your usual video options, or send `screenshot shot.png` to a recorder running with `--control`.
+
 ## sync to your phone or computer
 
-`framecorder-sync` runs on the headset and hands finished clips and recordings to the framecorder app (windows, macos, linux, android) over wi-fi, as soon as they're saved. pair from the tab: settings, sync, "pair a device" shows a qr code and a code to type. it only syncs while the frame is on, on the same wi-fi, with framecorder running. it runs whenever the frame is on, even before steamvr starts, so the apps can find it. to turn it off: settings, general, "sync". updates leave it off, and the tab doesn't start it until you turn it back on. transfers go full speed, sending a file doesn't touch the gpu or the encoder. if you stream pc vr over the same wi-fi and it stutters during a sync, set `game_rate_mb` in `~/.config/framecorder/sync/settings.json` (8 is a good start). the desktop app's in `desktop/` (you can pick where it saves videos in settings), the android app in `android/`, the service in `sync/`, each with its own readme.
+`framecorder-sync` runs on the headset and hands finished clips, recordings and screenshots to the framecorder app (windows, macos, linux, android) over wi-fi, as soon as they're saved. pair from the tab: settings, sync, "pair a device" shows a qr code and a code to type. it only syncs while the frame is on, on the same wi-fi, with framecorder running. it runs whenever the frame is on, even before steamvr starts, so the apps can find it. to turn it off: settings, general, "sync". updates leave it off, and the tab doesn't start it until you turn it back on. transfers go full speed, sending a file doesn't touch the gpu or the encoder. if you stream pc vr over the same wi-fi and it stutters during a sync, set `game_rate_mb` in `~/.config/framecorder/sync/settings.json` (8 is a good start). the desktop app's in `desktop/` (you can pick where it saves videos in settings), the android app in `android/`, the service in `sync/`, each with its own readme.
 
 on the old 0.1.x desktop app? it can't update itself, so download the new app once from [the site](https://framecorder.coah80.com/) and open or install it. your pairings and settings carry over, and the new app closes the old one for you.
 
@@ -130,7 +140,7 @@ run the installer again and pick remove, or over ssh, `framecorder-ui --uninstal
 
 ## using it
 
-open the steamvr dashboard, there's a framecorder tab. the first screen is the record button, clips, and a list of what's set up (video, quality, audio, clips) with what's paired under it. tap a row or "settings" to change things, one section at a time. the chip next to the title says whether it's recording the panels or steamvr's view. videos are hevc, or h.264 for players and sites that can't take hevc (settings, video, codec). files are hybrid mp4, like obs's: if the headset dies mid-recording, everything up to the last couple of seconds is still there. mkv is under settings, files, with a switch to remux recordings to mp4 once they stop (clips stay mkv). hit record and leave the tab. by default, recording starts when you leave and pauses when you come back to hit stop. turn on "Record this tab" under settings, general to start immediately and include the controls in recordings, clips and live view. files go to `~/Videos/framecorder`, or to a `framecorder` folder on a microSD card or USB drive (settings, files, folder). if that drive is taken out, recording carries on into `~/Videos/framecorder` until it's back.
+open the steamvr dashboard, there's a framecorder tab. the first screen is the record button, clips, screenshots and a list of what's set up (video, quality, audio, clips) with what's paired under it. tap a row or "settings" to change things, one section at a time. the chip next to the title says whether it's recording the panels or steamvr's view. videos are hevc, or h.264 for players and sites that can't take hevc (settings, video, codec). files are hybrid mp4, like obs's: if the headset dies mid-recording, everything up to the last couple of seconds is still there. mkv is under settings, files, with a switch to remux recordings to mp4 once they stop (clips stay mkv). hit record and leave the tab. by default, recording starts when you leave and pauses when you come back to hit stop. turn on "Record this tab" under settings, general to start immediately and include the controls in recordings, clips, screenshots and live view. files go to `~/Videos/framecorder`, or to a `framecorder` folder on a microSD card or USB drive (settings, files, folder). if that drive is taken out, recording carries on into `~/Videos/framecorder` until it's back.
 
 (it goes by the tab and not the whole dashboard because on the frame the steam menu counts as open the whole time you're in home)
 

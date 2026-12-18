@@ -13,6 +13,35 @@ use crate::widgets::{card, data, icon, kind_chip, label, outline, primary, spinn
 use crate::{format, search, selection};
 use framecorder_app_lib::core::engine::{State, Status};
 
+pub fn lightbox(app: &FrameApp, path: &std::path::Path, window: &mut Window, cx: &mut Context<FrameApp>) -> AnyElement {
+    if !app.library.is_focused(window) {
+        app.library.focus(window, cx);
+    }
+    div()
+        .id("screenshot-viewer")
+        .track_focus(&app.library)
+        .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                app.screenshot = None;
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(|app, _, _, cx| {
+            app.screenshot = None;
+            cx.notify();
+        }))
+        .size_full()
+        .relative()
+        .bg(c(theme::CRUST))
+        .child(img(path.to_owned()).size_full().object_fit(ObjectFit::Contain))
+        .child(
+            div().absolute().right(px(16.)).top(px(16.)).size(px(40.)).rounded_full()
+                .bg(a(theme::CRUST, 0.85)).cursor_pointer().flex().items_center().justify_center()
+                .child(icon("x", 18., c(theme::TEXT))),
+        )
+        .into_any_element()
+}
+
 pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp>) -> impl IntoElement {
     // the page holds the keyboard when nothing else does, so ctrl+f works right away
     if window.focused(cx).is_none() {
@@ -85,8 +114,9 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
 fn kind_ok(filter: Filter, clip: &Clip) -> bool {
     match filter {
         Filter::All => true,
-        Filter::Clip => clip.is_clip,
-        Filter::Recording => !clip.is_clip,
+        Filter::Clip => clip.kind == "clip",
+        Filter::Recording => clip.kind == "recording",
+        Filter::Screenshot => clip.kind == "screenshot",
     }
 }
 
@@ -96,11 +126,12 @@ pub fn shown(app: &FrameApp, today: chrono::NaiveDate) -> Vec<&Clip> {
 }
 
 fn header(app: &FrameApp, found: &[&Clip], searching: bool, cx: &mut Context<FrameApp>) -> impl IntoElement {
-    let clips = found.iter().filter(|c| c.is_clip).count();
+    let count = |filter| found.iter().filter(|c| kind_ok(filter, c)).count();
     let counts = [
         (Filter::All, "all", found.len()),
-        (Filter::Clip, "clips", clips),
-        (Filter::Recording, "recordings", found.len() - clips),
+        (Filter::Clip, "clips", count(Filter::Clip)),
+        (Filter::Recording, "recordings", count(Filter::Recording)),
+        (Filter::Screenshot, "screenshots", count(Filter::Screenshot)),
     ];
     // the filters drop under the search box once the window's too narrow for both
     div()
@@ -112,13 +143,14 @@ fn header(app: &FrameApp, found: &[&Clip], searching: bool, cx: &mut Context<Fra
         .px(px(28.))
         .pt(px(26.))
         .pb(px(18.))
-        .child(div().flex().flex_col().gap(px(10.)).child(title("clips", 26.)).when(!app.clips.is_empty(), |d| d.child(search_box(app, searching, cx))))
+        .child(div().flex().flex_col().gap(px(10.)).child(title("library", 26.)).when(!app.clips.is_empty(), |d| d.child(search_box(app, searching, cx))))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(seg().children(counts.into_iter().map(|(f, name, n)| {
+                .flex_wrap()
+                .child(seg().flex_wrap().children(counts.into_iter().map(|(f, name, n)| {
                     let on = app.filter == f;
                     div()
                         .id(SharedString::from(format!("filter-{name}")))
@@ -126,7 +158,7 @@ fn header(app: &FrameApp, found: &[&Clip], searching: bool, cx: &mut Context<Fra
                         .items_center()
                         .gap(px(5.))
                         .h(px(34.))
-                        .px(px(12.))
+                        .px(px(8.))
                         .rounded(px(9.))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
@@ -495,13 +527,16 @@ fn days(
     let incoming = app.progress.is_some() && query.is_empty();
     if shown.is_empty() && !incoming {
         let text = if app.clips.is_empty() {
-            "no videos".to_string()
+            "no files".to_string()
         } else if !query.is_empty() {
             match app.filter {
                 Filter::All => format!("nothing matches \"{query}\"."),
                 Filter::Clip => format!("no clips match \"{query}\"."),
+                Filter::Screenshot => format!("no screenshots match \"{query}\"."),
                 Filter::Recording => format!("no recordings match \"{query}\"."),
             }
+        } else if app.filter == Filter::Screenshot {
+            "no screenshots".to_string()
         } else if app.filter == Filter::Clip {
             "no clips".to_string()
         } else {
@@ -731,6 +766,7 @@ fn thumb(app: &FrameApp, clip: &Clip, index: usize) -> Div {
         Some(Thumb::Ready(path)) => {
             base.child(img(path.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
         }
+        _ if clip.kind == "screenshot" => base,
         _ => base.child(icon("play", 22., a(theme::TEXT, 0.35))),
     }
 }
@@ -830,7 +866,7 @@ fn tile(app: &FrameApp, clip: &Clip, index: usize, look: Look, cx: &mut Context<
                         .gap(px(8.))
                         .px(px(2.))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(format::time(clip.created)))
-                        .child(kind_chip(clip.is_clip).flex_none())
+                        .child(kind_chip(&clip.kind).flex_none())
                         .child(data(format::size(clip.size)).flex_none().text_size(px(12.)).text_color(c(theme::OVERLAY2))),
                 ),
         )
@@ -889,7 +925,7 @@ fn row(app: &FrameApp, clip: &Clip, index: usize, look: Look, cx: &mut Context<F
                 }),
         )
         .child(div().w(px(68.)).flex_none().font_weight(FontWeight::MEDIUM).child(format::time(clip.created)))
-        .child(kind_chip(clip.is_clip).flex_none())
+        .child(kind_chip(&clip.kind).flex_none())
         .child(div().flex_1().min_w_0())
         .when_some(clip.duration_s, |d, len| {
             d.child(data(format::length(len)).flex_none().text_size(px(12.)).text_color(c(theme::SUBTEXT0)))

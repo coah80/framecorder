@@ -17,6 +17,7 @@ use crate::config::{hex, Paths};
 pub enum Kind {
     Clip,
     Recording,
+    Screenshot,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -31,22 +32,29 @@ pub struct Clip {
     pub path: PathBuf,
 }
 
-/// The kinds of file the recorder saves.
-const EXTENSIONS: [&str; 2] = [".mp4", ".mkv"];
+impl Kind {
+    fn prefix(self) -> char {
+        match self {
+            Self::Clip => 'c',
+            Self::Recording => 'r',
+            Self::Screenshot => 's',
+        }
+    }
+}
 
 /// Only finished files count. Writers use `<name>.mp4.part` (or .mkv) until done.
-pub fn is_finished_video(name: &str) -> bool {
-    EXTENSIONS.iter().any(|ext| name.ends_with(ext)) && !name.starts_with('.') && name.len() > 4
+fn finished(kind: Kind, name: &str) -> bool {
+    !name.starts_with('.') && match kind {
+        Kind::Screenshot => name.ends_with(".png"),
+        Kind::Clip | Kind::Recording => name.ends_with(".mp4") || name.ends_with(".mkv"),
+    }
 }
 
 /// Stable, URL-safe id for a file. Readable for the names the recorder
 /// makes, hex for anything odd someone copied in.
 pub fn clip_id(kind: Kind, file_name: &str) -> String {
-    let stem = EXTENSIONS.iter().find_map(|ext| file_name.strip_suffix(ext)).unwrap_or(file_name);
-    let prefix = match kind {
-        Kind::Clip => 'c',
-        Kind::Recording => 'r',
-    };
+    let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
+    let prefix = kind.prefix();
     let safe = !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     if safe {
         format!("{prefix}-{stem}")
@@ -65,31 +73,44 @@ pub enum Change {
     Removed(String),
 }
 
+impl Change {
+    pub fn is_screenshot(&self) -> bool {
+        match self {
+            Self::New(clip) => clip.kind == Kind::Screenshot,
+            Self::Removed(id) => id.starts_with(Kind::Screenshot.prefix()),
+        }
+    }
+}
+
 impl Library {
     pub fn new(paths: &Paths) -> Self {
         Self { paths: paths.clone(), clips: Mutex::new(HashMap::new()) }
     }
 
-    fn kind_of(&self, path: &Path) -> Option<Kind> {
-        let parent = path.parent()?;
-        if parent == self.paths.clips {
-            Some(Kind::Clip)
-        } else if parent == self.paths.videos {
-            Some(Kind::Recording)
-        } else {
-            None
-        }
+    fn folders(&self) -> [(&Path, Kind); 3] {
+        [
+            (&self.paths.videos, Kind::Recording),
+            (&self.paths.clips, Kind::Clip),
+            (&self.paths.screenshots, Kind::Screenshot),
+        ]
     }
 
-    /// Reads both folders from scratch and reports what differs from before.
+    fn kind_of(&self, path: &Path) -> Option<Kind> {
+        let parent = path.parent()?;
+        self.folders().into_iter().find(|(dir, _)| *dir == parent).map(|(_, kind)| kind)
+    }
+
     pub fn rescan(&self) -> Vec<Change> {
         let mut found = HashMap::new();
-        for (dir, kind) in [(&self.paths.videos, Kind::Recording), (&self.paths.clips, Kind::Clip)] {
+        for (dir, kind) in self.folders() {
+            if kind != Kind::Recording && dir.is_symlink() {
+                continue;
+            }
             let Ok(entries) = std::fs::read_dir(dir) else { continue };
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                if !is_finished_video(name) {
+                if !finished(kind, name) {
                     continue;
                 }
                 let known = self.clips.lock().unwrap().get(&clip_id(kind, name)).cloned();
@@ -114,7 +135,7 @@ impl Library {
     pub fn add(&self, path: &Path) -> Option<Clip> {
         let kind = self.kind_of(path)?;
         let name = path.file_name()?.to_str()?;
-        if !is_finished_video(name) {
+        if !finished(kind, name) {
             return None;
         }
         let known = self.clips.lock().unwrap().get(&clip_id(kind, name)).cloned();
@@ -130,7 +151,11 @@ impl Library {
     pub fn remove(&self, path: &Path) -> Option<String> {
         let kind = self.kind_of(path)?;
         let id = clip_id(kind, path.file_name()?.to_str()?);
-        self.clips.lock().unwrap().remove(&id).map(|c| c.id)
+        let mut clips = self.clips.lock().unwrap();
+        if clips.get(&id)?.path != path {
+            return None;
+        }
+        clips.remove(&id).map(|c| c.id)
     }
 
     /// Forgets everything in one folder, for when it went away.
@@ -156,8 +181,8 @@ impl Library {
 }
 
 fn probe(path: &Path, kind: Kind, known: Option<&Clip>) -> Option<Clip> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || (kind == Kind::Screenshot && meta.len() == 0) {
         return None;
     }
     let name = path.file_name()?.to_str()?.to_string();
@@ -171,6 +196,7 @@ fn probe(path: &Path, kind: Kind, known: Option<&Clip>) -> Option<Clip> {
     // the file's done by the time we see it, so only re-read when it changed
     let duration_s = match known {
         Some(k) if k.size == meta.len() && k.created == created => k.duration_s,
+        _ if kind == Kind::Screenshot => None,
         _ if name.ends_with(".mkv") => mkv_duration(path).ok().flatten(),
         _ => mp4_duration(path).ok().flatten(),
     };
@@ -426,12 +452,12 @@ pub(crate) mod tests {
         assert_eq!(clip_id(Kind::Recording, "x.mp4"), "r-x");
         assert_eq!(clip_id(Kind::Clip, "my clip/é.mp4"), format!("c~{}", hex("my clip/é".as_bytes())));
         assert_eq!(clip_id(Kind::Clip, "2026-09-26_14-00-00.mkv"), "c-2026-09-26_14-00-00");
-        assert!(is_finished_video("a.mp4"));
-        assert!(is_finished_video("a.mkv"));
-        assert!(!is_finished_video("a.mp4.part"));
-        assert!(!is_finished_video("a.mkv.part"));
-        assert!(!is_finished_video(".mp4"));
-        assert!(!is_finished_video("a.perf.csv"));
+        assert!(finished(Kind::Recording, "a.mp4"));
+        assert!(finished(Kind::Recording, "a.mkv"));
+        assert!(!finished(Kind::Recording, "a.mp4.part"));
+        assert!(!finished(Kind::Recording, "a.mkv.part"));
+        assert!(!finished(Kind::Recording, ".mp4"));
+        assert!(!finished(Kind::Recording, "a.perf.csv"));
     }
 
     #[test]

@@ -28,7 +28,7 @@ use crate::input::Input;
 use crate::openvr::{AppType, OpenVr};
 use crate::overlay::{DashboardTab, Event};
 use crate::toast::Toast;
-use recorder::{Kind, Recorder};
+use recorder::{Kind, Recorder, Screenshot};
 use remote::Remote;
 use report::{Outcome, Report, Summary};
 use settings::Settings;
@@ -216,7 +216,8 @@ struct App {
     /// A toast to show, and until when one is up.
     toast: Option<(String, bool)>,
     toast_until: Option<Instant>,
-    buzz: bool,
+    buzz: Option<Kind>,
+    screenshot: Option<Screenshot>,
     /// Wants SteamVR's binding screen up, for the clip button.
     bindings: bool,
     screen: Screen,
@@ -269,6 +270,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
     let mut canvas = paint::Canvas::new(view::WIDTH, view::HEIGHT);
     let settings = Settings::load();
     let status = match state {
+        "stopping" => Status::Stopping,
         "recording" | "locked" | "watching-2" | "hot" => Status::Recording { recorded: Duration::from_secs(754) },
         _ => Status::Idle,
     };
@@ -289,6 +291,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
     };
     let settings = match state {
         "setup-both-eyes" => Settings { shape: settings::Shape::BothEyes, ..settings },
+        "clips-off" => Settings { clips: false, ..settings },
         "video-both" => Settings { eye: settings::Eye::Both, ..settings },
         "audio-mic-gone" => Settings { mic_source: "alsa_input.usb-Blue_Yeti-00.analog-stereo".into(), ..settings },
         "files-sd" => Settings { folder: "/run/media/steamos/SD CARD/framecorder".into(), format: settings::Format::Mkv, remux: true, ..settings },
@@ -339,6 +342,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         sync,
         live_viewers,
         clip_cooling: false,
+        screenshot: (state == "screenshot").then_some("Close tab to save"),
         unlocked,
         status,
         pointer: None,
@@ -477,8 +481,8 @@ pub fn run() -> Result<()> {
         Ok(()) => log::info!("registered with SteamVR as {}", crate::apps::KEY),
         Err(e) => log::warn!("not registered with SteamVR: {e:#}"),
     }
-    let input = Input::new(&vr).map_err(|e| log::warn!("no clip keybind: {e:#}")).ok();
-    let toast = Toast::new(&vr, TOAST_KEY, "framecorder", TOAST_METERS).map_err(|e| log::warn!("no clip toasts: {e:#}")).ok();
+    let input = Input::new(&vr).map_err(|e| log::warn!("no controller bindings: {e:#}")).ok();
+    let toast = Toast::new(&vr, TOAST_KEY, "framecorder", TOAST_METERS).map_err(|e| log::warn!("no toasts: {e:#}")).ok();
 
     // A GPU texture swaps in cleanly; raw uploads make the tab blink.
     let mut gpu_texture = match texture::OverlayTexture::new(&vr, view::WIDTH, view::HEIGHT) {
@@ -492,6 +496,11 @@ pub fn run() -> Result<()> {
     let mut fonts = Fonts::load()?;
     let mut canvas = paint::Canvas::new(view::WIDTH, view::HEIGHT);
     let settings = Settings::load();
+    if !settings.clips {
+        if let Ok(folder) = settings.folder() {
+            settings::finish_screenshots(&folder);
+        }
+    }
     let mut app = App::new(settings, crate::setup::panels_unlocked(), crate::setup::relocked());
     app.scene = crate::apps::Scene::new(&vr);
     log::info!("dashboard tab ready");
@@ -522,8 +531,14 @@ pub fn run() -> Result<()> {
                 Keyboard::Hide => tab.hide_keyboard(),
             }
         }
-        if input.as_ref().is_some_and(|i| i.clip_pressed()) {
-            app.clip("keybind");
+        if let Some(input) = &input {
+            let (clip, screenshot) = input.pressed();
+            if clip {
+                app.clip("keybind");
+            }
+            if screenshot {
+                app.request_screenshot();
+            }
         }
         // On the Frame the dashboard counts as open the whole time you're in
         // the home space, so our own tab being on screen is what matters.
@@ -534,10 +549,11 @@ pub fn run() -> Result<()> {
         app.check_recorder();
         app.check_stats();
         app.check_remote();
+        app.check_screenshot();
         app.check_report();
         // An update swapped this program out. Restart into it once nothing's
         // being recorded and nobody's using the tab.
-        if !tab_visible && app.recording.is_none() && replaced() {
+        if !tab_visible && app.recording.is_none() && app.screenshot.is_none() && replaced() {
             log::info!("framecorder was updated, restarting into the new version");
             UPDATED.store(true, Ordering::SeqCst);
             break;
@@ -581,9 +597,9 @@ pub fn run() -> Result<()> {
                 app.dirty = true;
             }
         }
-        if std::mem::take(&mut app.buzz) {
+        if let Some(kind) = app.buzz.take() {
             if let Some(i) = &input {
-                i.buzz();
+                i.buzz(kind == Kind::Screenshot);
             }
         }
 
@@ -604,10 +620,14 @@ pub fn run() -> Result<()> {
         }
 
         // The keybind needs quick polling to catch a press; otherwise idle slowly.
-        let busy = tab_visible || app.recording.is_some() || app.toast_until.is_some() || (input.is_some() && app.recorder.is_some());
+        let busy = tab_visible || app.recording.is_some() || app.toast_until.is_some()
+            || app.screenshot.is_some() || (input.is_some() && app.settings.onboarded);
         std::thread::sleep(if busy { TICK_ACTIVE } else { TICK_IDLE });
     }
 
+    if let Some(Screenshot::Standalone(job)) = app.screenshot.take() {
+        let _ = job.join();
+    }
     if let Some(rec) = app.recorder.take() {
         log::info!("shutting down, finishing up the recorder");
         rec.finish();
@@ -669,7 +689,8 @@ impl App {
             retry_at: None,
             toast: None,
             toast_until: None,
-            buzz: false,
+            buzz: None,
+            screenshot: None,
             bindings: false,
             screen,
             sync: Sync::look(),
@@ -783,6 +804,7 @@ impl App {
             }
             Action::Record => return self.toggle_recording(),
             Action::ClipNow => return self.clip("tab button"),
+            Action::Screenshot => return self.request_screenshot(),
             Action::Open(section) => return self.go(Screen::Settings(section)),
             Action::Close => return self.go(Screen::Home),
             Action::Step(step) => return self.go(Screen::Onboarding(step)),
@@ -1030,6 +1052,61 @@ impl App {
         }
     }
 
+    fn request_screenshot(&mut self) {
+        if !self.settings.onboarded {
+            self.toast = Some(("Finish setting up in the framecorder tab first".into(), false));
+        } else if self.screenshot.is_none() {
+            self.screenshot = Some(Screenshot::Waiting);
+            self.dirty = true;
+        }
+    }
+
+    fn check_screenshot(&mut self) {
+        match &self.screenshot {
+            Some(Screenshot::Waiting) if !self.pause_for_tab() => {
+                if self.recorder.as_ref().is_some_and(Recorder::quitting) {
+                    return;
+                }
+                let result = self.settings.new_file("screenshots").and_then(|path| {
+                    if let Some(r) = &mut self.recorder {
+                        r.screenshot(&path)?;
+                        Ok(Screenshot::Saving)
+                    } else {
+                        Screenshot::standalone(&self.settings, self.unlocked, path)
+                    }
+                });
+                match result {
+                    Ok(job) => self.screenshot = Some(job),
+                    Err(e) => self.screenshot_failed(format!("{e:#}")),
+                }
+            }
+            Some(Screenshot::Standalone(job)) if job.is_finished() => {
+                let Some(Screenshot::Standalone(job)) = self.screenshot.take() else { return };
+                match job.join() {
+                    Ok(Ok(())) => self.screenshot_saved(),
+                    Ok(Err(e)) => self.screenshot_failed(format!("{e:#}")),
+                    Err(_) => self.screenshot_failed("Screenshot worker stopped".into()),
+                }
+            }
+            Some(Screenshot::Saving) if self.recorder.is_none() => self.screenshot_failed("Recorder stopped".into()),
+            _ => {}
+        }
+    }
+
+    fn screenshot_saved(&mut self) {
+        self.screenshot = None;
+        self.toast = Some(("Screenshot saved".into(), true));
+        self.buzz = Some(Kind::Screenshot);
+        self.dirty = true;
+    }
+
+    fn screenshot_failed(&mut self, message: String) {
+        self.screenshot = None;
+        self.toast = Some(("Couldn't save the screenshot".into(), false));
+        self.note = Some((message, false));
+        self.dirty = true;
+    }
+
     fn clip(&mut self, from: &str) {
         if self.clipped_at.is_some_and(|t| t.elapsed() < CLIP_COOLDOWN) {
             return;
@@ -1066,7 +1143,7 @@ impl App {
         let wanted = self.settings.clipping().is_some() || self.live_viewers > 0;
         if let Some(r) = &mut self.recorder {
             let stale = r.replay != self.settings.clipping() || r.args != self.settings.recorder_args(self.unlocked);
-            if self.recording.is_none() && !r.quitting() && (stale || !wanted) {
+            if self.recording.is_none() && !matches!(self.screenshot, Some(Screenshot::Saving)) && !r.quitting() && (stale || !wanted) {
                 r.quit();
             }
             return;
@@ -1083,6 +1160,10 @@ impl App {
         }
     }
 
+    fn pause_for_tab(&self) -> bool {
+        !self.settings.record_tab && self.tab_hidden_at.is_none_or(|t| t.elapsed() < RESUME_DELAY)
+    }
+
     /// Pauses while our tab is on screen, and resumes a moment after it's
     /// gone (closed, or another tab picked).
     fn auto_pause(&mut self, tab_visible: bool) {
@@ -1091,8 +1172,8 @@ impl App {
         } else if self.tab_hidden_at.is_none() {
             self.tab_hidden_at = Some(Instant::now());
         }
+        let want_paused = self.pause_for_tab();
         let Some(r) = &mut self.recorder else { return };
-        let want_paused = !self.settings.record_tab && (tab_visible || self.tab_hidden_at.is_some_and(|t| t.elapsed() < RESUME_DELAY));
         if r.paused() != want_paused {
             r.set_paused(want_paused);
             for (_, view) in &mut self.extras {
@@ -1162,8 +1243,10 @@ impl App {
                     crate::stats::made(crate::stats::Made::Clip);
                     self.note = Some((format!("Clipped {} · {secs:.0} s · {:.1} MB", file_name(&path), bytes as f64 / 1e6), true));
                     self.toast = Some((format!("Clipped the last {secs:.0} s"), true));
-                    self.buzz = true;
+                    self.buzz = Some(Kind::Clip);
                 }
+                recorder::Event::Saved { kind: Kind::Screenshot, .. } => self.screenshot_saved(),
+                recorder::Event::Failed { kind: Some(Kind::Screenshot), message } => self.screenshot_failed(message),
                 recorder::Event::Hot { celsius, fps } => {
                     self.note = Some((format!("Headset at {celsius}°C, recording at {fps} fps until it cools"), false));
                 }
@@ -1198,9 +1281,9 @@ impl App {
                 }
             }
         }
+        let Some(r) = &mut self.recorder else { return };
         r.set_live(self.live_viewers > 0);
-        // Without clipping the recorder only lives for one recording.
-        if self.recording.is_none() && self.live_viewers == 0 && r.replay.is_none() && !r.quitting() {
+        if self.recording.is_none() && !matches!(self.screenshot, Some(Screenshot::Saving)) && self.live_viewers == 0 && r.replay.is_none() && !r.quitting() {
             r.quit();
         }
         let Some(exit) = r.exited() else { return };
@@ -1305,6 +1388,13 @@ impl App {
                 if self.recording.as_ref().is_some_and(|r| !r.stopping) {
                     self.toggle_recording();
                 }
+                "ok".into()
+            }
+            remote::Command::Screenshot => {
+                if self.screenshot.is_some() {
+                    return "a screenshot is already pending".into();
+                }
+                self.request_screenshot();
                 "ok".into()
             }
             remote::Command::Clip => {
@@ -1520,6 +1610,10 @@ impl App {
             screen: self.screen,
             sync,
             clip_cooling: self.clipped_at.is_some(),
+            screenshot: self.screenshot.as_ref().map(|s| match s {
+                Screenshot::Waiting if self.pause_for_tab() => "Close tab to save",
+                _ => "Saving…",
+            }),
             unlocked: self.unlocked,
             status,
             pointer: self.pointer,

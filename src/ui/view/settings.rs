@@ -229,7 +229,7 @@ fn general(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec
     toggle_row(c, f, m, hits, row(0.0), "Start with SteamVR", Action::Autostart, m.autostart, false);
     toggle_row(c, f, m, hits, row(1.0), "Sync", Action::Sync, m.sync.on, false);
     toggle_row(c, f, m, hits, row(2.0), "Automatic updates", Action::AutoUpdate, m.auto_update, false);
-    let tab = "Include this tab in recordings, clips and live view.";
+    let tab = "Include this tab in recordings, clips, screenshots and live view.";
     toggle_row_noted(c, f, m, hits, row(3.0), "Record this tab", tab, Action::RecordTab, m.settings.record_tab, m.locked());
     let note = "Once a day: the version, how much was recorded and clipped, and how settings stand. Nothing about you or your videos.";
     toggle_row_noted(c, f, m, hits, row(4.0), "Anonymous stats", note, Action::Stats, m.settings.stats, false);
@@ -246,8 +246,9 @@ fn clips(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<H
     choice(c, f, m, hits, r, "Length", "", &options, locked || !s.clips);
 
     let y = r.y + ROW_H + 32.0;
-    label(c, f, inner.x, y, "CLIP BUTTON");
-    c.text(f, Face::BodyMedium, 17.0, inner.x, y + 34.0, "Left thumbstick, held", TEXT, 1.0);
+    label(c, f, inner.x, y, "DEFAULT BUTTONS");
+    c.text(f, Face::BodyMedium, 17.0, inner.x, y + 34.0, "Clip: hold the left thumbstick", TEXT, 1.0);
+    c.text(f, Face::BodyMedium, 17.0, inner.x, y + 65.0, "Screenshot: hold the right thumbstick", TEXT, 1.0);
     let change = "Change in SteamVR";
     let w = f.measure(Face::BodyMedium, 18.0, change) + 52.0;
     button(c, f, m, hits, Rect::new(inner.x + inner.w - w, y - 8.0, w, 52.0), change, Action::Bindings, false);

@@ -247,7 +247,11 @@ impl FrameApp {
                 let said = match res {
                     Ok(remote) => {
                         app.on_remote(&fp, Some(remote), cx);
-                        (what == "clip").then_some("clip saved".to_string())
+                        match what {
+                            "clip" => Some("clip saved".to_string()),
+                            "screenshot" => Some("screenshot requested".to_string()),
+                            _ => None,
+                        }
                     }
                     Err(e) => Some(e),
                 };
@@ -294,7 +298,7 @@ impl FrameApp {
             "record" => Remote { recording: true, running: true, elapsed_ms: 0, clip_ready: false, ..r },
             "stop" => Remote { recording: false, running: false, elapsed_ms: 0, clip_ready: r.clips.is_some(), ..r },
             _ => {
-                self.toast("clip saved", cx);
+                self.toast(if what == "screenshot" { "screenshot requested" } else { "clip saved" }, cx);
                 r
             }
         };
@@ -346,7 +350,7 @@ mod tests {
     }
 
     fn remote(available: bool, ready: bool, recording: bool, running: bool, clips: Option<u32>, clip_ready: bool) -> Remote {
-        Remote { available, ready, recording, running, elapsed_ms: 0, clips, clip_ready, live_viewers: None }
+        Remote { available, ready, recording, running, elapsed_ms: 0, clips, clip_ready, screenshots: false, live_viewers: None }
     }
 
     #[test]

@@ -325,7 +325,7 @@ impl Settings {
             t.tm_min,
             t.tm_sec
         );
-        Ok(unique(&dir, &stem, self.format.ext()))
+        Ok(unique(&dir, &stem, if sub == "screenshots" { "png" } else { self.format.ext() }))
     }
 
     /// Splitting needs both the game and the mic.
@@ -484,12 +484,31 @@ fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     path
 }
 
+pub fn finish_screenshots(folder: &Path) {
+    let screenshots = folder.join("screenshots");
+    if screenshots.is_symlink() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&screenshots) {
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().ends_with(".png.part") || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let Ok(file) = std::fs::File::open(entry.path()) else { continue };
+            if file.try_lock().is_ok() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 /// What the recorder leaves when it's cut off (the headset died, or the
 /// recorder did) still plays, if it's an MKV or a hybrid MP4, so those get
 /// their real name back. An MP4 from before hybrid has nothing to play from
 /// and stays as it is. A half done remux next to its MKV goes, the MKV has
 /// it all. Only call this while no recorder is writing there.
 pub fn finish_leftovers(folder: &Path) {
+    finish_screenshots(folder);
     for dir in [folder.to_path_buf(), folder.join("clips")] {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
@@ -613,11 +632,21 @@ mod tests {
             std::fs::write(dir.join(name), data).unwrap();
         }
         std::fs::write(dir.join("f.mkv.part"), b"f").unwrap();
+        let shots = dir.join("screenshots");
+        std::fs::create_dir(&shots).unwrap();
+        let active = std::fs::File::create(shots.join("active.png.part")).unwrap();
+        active.try_lock().unwrap();
+        std::fs::write(shots.join("old.png.part"), b"partial").unwrap();
+        std::fs::write(shots.join("old.png"), b"previous").unwrap();
         finish_leftovers(&dir);
+        assert!(!shots.join("old.png.part").exists());
+        assert!(shots.join("active.png.part").exists());
+        assert_eq!(std::fs::read(shots.join("old.png")).unwrap(), b"previous");
+        drop(active);
         let mut left: Vec<String> = ["", "clips"]
             .iter()
             .flat_map(|sub| std::fs::read_dir(dir.join(sub)).unwrap().flatten().map(move |e| format!("{sub}/{}", e.file_name().to_string_lossy())))
-            .filter(|n| !n.ends_with("/clips"))
+            .filter(|n| !matches!(n.as_str(), "/clips" | "/screenshots"))
             .collect();
         left.sort();
         assert_eq!(left, ["/a.mkv", "/c.mp4", "/d.mp4.part", "/e-2.mkv", "/e.mkv", "/f.mkv", "clips/b.mkv"]);

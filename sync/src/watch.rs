@@ -22,6 +22,7 @@ pub struct Watcher {
     parent: Option<WatchDescriptor>,
     videos: Option<WatchDescriptor>,
     clips: Option<WatchDescriptor>,
+    screenshots: Option<WatchDescriptor>,
     state: Option<WatchDescriptor>,
     config: Option<WatchDescriptor>,
     settings: serde_json::Value,
@@ -43,6 +44,7 @@ impl Watcher {
             parent: None,
             videos: None,
             clips: None,
+            screenshots: None,
             state: None,
             config: None,
             settings: crate::recording::status(paths),
@@ -73,8 +75,10 @@ impl Watcher {
         if self.videos.is_none() {
             self.videos = watches.add(&self.paths.videos, files_mask() | WatchMask::CREATE | WatchMask::ONLYDIR).ok();
         }
-        if self.clips.is_none() {
-            self.clips = watches.add(&self.paths.clips, files_mask() | WatchMask::ONLYDIR).ok();
+        for (watch, dir) in [(&mut self.clips, &self.paths.clips), (&mut self.screenshots, &self.paths.screenshots)] {
+            if watch.is_none() {
+                *watch = watches.add(dir, files_mask() | WatchMask::ONLYDIR | WatchMask::DONT_FOLLOW).ok();
+            }
         }
     }
 
@@ -114,6 +118,9 @@ impl Watcher {
             } else if is(&self.clips) {
                 self.clips = None;
                 self.paths.clips.clone()
+            } else if is(&self.screenshots) {
+                self.screenshots = None;
+                self.paths.screenshots.clone()
             } else {
                 return;
             };
@@ -154,7 +161,7 @@ impl Watcher {
         if mask.contains(EventMask::ISDIR) {
             let appeared = mask.intersects(EventMask::CREATE | EventMask::MOVED_TO);
             let ours = (is(&self.parent) && Some(OsStr::new(name)) == self.paths.videos.file_name())
-                || (is(&self.videos) && Some(OsStr::new(name)) == self.paths.clips.file_name());
+                || (is(&self.videos) && matches!(name, "clips" | "screenshots"));
             if appeared && ours {
                 self.watch_videos();
                 self.publish(self.library.rescan());
@@ -166,6 +173,8 @@ impl Watcher {
             &self.paths.videos
         } else if is(&self.clips) {
             &self.paths.clips
+        } else if is(&self.screenshots) {
+            &self.paths.screenshots
         } else {
             return;
         };
@@ -256,7 +265,8 @@ mod tests {
         let devices = Arc::new(Devices::load(&paths.devices()));
         let watcher = Watcher::new(&paths, library.clone(), hub.clone(), devices).unwrap();
         assert_eq!(library.list().len(), 1, "existing files count as finished");
-        let rx = hub.subscribe("test");
+        let rx = hub.subscribe("test", true);
+        let legacy = hub.subscribe("legacy", false);
         std::thread::spawn(move || watcher.run());
 
         // the writer's .part shouldn't make a sound
@@ -268,6 +278,19 @@ mod tests {
         let msg = rx.recv_timeout(Duration::from_secs(1)).expect("no event within a second");
         assert!(msg.starts_with("event: new\ndata: {"), "{msg}");
         assert!(msg.contains(r#""id":"c-x""#) && msg.contains(r#""kind":"clip""#) && msg.contains(r#""duration_s":5.0"#));
+
+        assert_eq!(legacy.try_recv().unwrap(), msg);
+        std::fs::create_dir(&paths.screenshots).unwrap();
+        let png = paths.screenshots.join("x.png");
+        let part = png.with_extension("png.part");
+        std::fs::write(&part, include_bytes!("../../assets/icons/128x128.png")).unwrap();
+        std::fs::rename(part, &png).unwrap();
+        let msg = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(msg.contains(r#""kind":"screenshot""#) && msg.contains(r#""duration_s":null"#));
+        std::fs::remove_file(png).unwrap();
+        let msg = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(msg.contains(r#""id":"s-x""#));
+        assert!(legacy.try_recv().is_err());
 
         std::fs::remove_file(paths.clips.join("x.mp4")).unwrap();
         let msg = rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -289,7 +312,7 @@ mod tests {
             Arc::new(Devices::load(&paths.devices())),
         )
         .unwrap();
-        let rx = hub.subscribe("test");
+        let rx = hub.subscribe("test", true);
         for (change, expected) in [
             (0, json!({"eye": "right", "panels": true})),
             (1, json!({"eye": "left", "panels": true})),

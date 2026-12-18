@@ -10,9 +10,10 @@ pub fn dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.framecorder.app").join("thumbs")
 }
 
-pub fn path_for(dir: &Path, key: &str) -> PathBuf {
+pub fn path_for(dir: &Path, key: &str, screenshot: bool) -> PathBuf {
     let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    dir.join(format!("{safe}.jpg"))
+    let ext = if screenshot { "png" } else { "jpg" };
+    dir.join(format!("{safe}.{ext}"))
 }
 
 /// the one the app ships next to itself (desktop/ffmpeg.sh), then an installed
@@ -52,13 +53,22 @@ pub fn make(src: &Path, dst: &Path) -> bool {
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = dst.with_extension("part.jpg");
-    let ok = ffmpeg()
-        .args(["-loglevel", "error", "-ss", "1", "-i"])
-        .arg(src)
-        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", "-y"])
-        .arg(&tmp)
-        .status()
-        .is_ok_and(|s| s.success());
-    ok && std::fs::rename(&tmp, dst).is_ok()
+    let png = dst.extension().is_some_and(|ext| ext == "png") || src.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    let tmp = dst.with_extension(if png { "part.png" } else { "part.jpg" });
+    let ok = if png {
+        image::open(src).and_then(|image| image.thumbnail(480, 480).save(&tmp)).is_ok()
+    } else {
+        ffmpeg()
+            .args(["-loglevel", "error", "-ss", "1", "-i"])
+            .arg(src)
+            .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", "-y"])
+            .arg(&tmp)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if ok && std::fs::rename(&tmp, dst).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(tmp);
+    false
 }

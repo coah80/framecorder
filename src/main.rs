@@ -1,10 +1,5 @@
 //! framecorder: records what the Steam Frame actually shows on its panels,
 //! with as little impact on the headset as possible.
-//!
-//! The pipeline per frame: wait for vblank, look at which buffer the VR
-//! compositor is scanning out, run one small compute pass that crops,
-//! undistorts, scales and converts it to NV12, and hand that to the hardware
-//! encoder. Pixels never touch the CPU.
 
 mod aac;
 mod audio;
@@ -19,6 +14,7 @@ mod mix;
 mod mux;
 mod perf;
 mod replay;
+mod screenshot;
 mod tiles;
 #[cfg(test)]
 mod session_tests;
@@ -116,10 +112,11 @@ struct Args {
     #[arg(long)]
     replay: Option<u32>,
 
-    /// Take commands on stdin (pause, resume, record <file>, stop-record,
-    /// clip [secs] [file], quit) and report saved files on stdout.
-    #[arg(long)]
+    #[arg(long, help = "Take commands on stdin (pause, resume, record <file>, stop-record, clip [secs] [file], screenshot <path>, quit) and report saved files on stdout")]
     control: bool,
+
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["output", "control", "replay", "dump_lut"], help = "Save one frame as a PNG with the selected video framing, then exit")]
+    screenshot: Option<PathBuf>,
 
     #[arg(long, value_enum, default_value_t = View::Eye)]
     view: View,
@@ -274,7 +271,7 @@ fn run(args: Args) -> Result<()> {
     let output = match (&args.output, args.replay) {
         (Some(p), _) => Some(p.clone()),
         (None, Some(_)) => None,
-        (None, None) if args.control => None,
+        (None, None) if args.control || args.screenshot.is_some() => None,
         (None, None) => Some(default_output("")?),
     };
     if let Some(p) = &output {
@@ -345,7 +342,13 @@ fn run(args: Args) -> Result<()> {
         bitrate: args.bitrate * 1_000_000,
         qp: args.qp,
     };
-    let mut enc = Encoder::open(&encoder::find_device()?, enc_cfg, SLOTS as u32)?;
+    let slots = if args.screenshot.is_some() { 1 } else { SLOTS + usize::from(args.control) };
+    let encoder = if args.screenshot.is_some() {
+        None
+    } else {
+        Some(Encoder::open(&encoder::find_device()?, enc_cfg, slots as u32)?)
+    };
+    let layout = encoder.as_ref().map_or_else(|| gpu::Nv12Layout::packed(width, height), Encoder::layout);
     // The panel has already been resampled once by the compositor, so read
     // it with a sharp filter; the headset view is already the right size.
     let filter = if lut.supersample && !args.no_supersample {
@@ -355,12 +358,24 @@ fn run(args: Args) -> Result<()> {
     } else {
         gpu::Filter::Bilinear
     };
-    let mut gpu = Gpu::new(enc.layout(), SLOTS, &lut, filter, args.gpu_priority, extensions.as_ref())?;
+    let mut gpu = Gpu::new(layout, slots, &lut, filter, args.gpu_priority, extensions.as_ref())?;
     drop(lut);
     let mut view = match &vr {
         Some(vr) => Some(headset_view::HeadsetView::new(vr, &gpu.native())?),
         None => None,
     };
+
+    if let Some(path) = &args.screenshot {
+        let result = capture_still(&kms, view.as_mut(), &mut gpu);
+        drop(view);
+        drop(vr);
+        result?;
+        let fd = gpu.targets()[0].fd.try_clone()?;
+        let bytes = screenshot::save(path, fd, layout)?;
+        log::info!("saved {} ({bytes} bytes)", path.display());
+        return Ok(());
+    }
+    let mut enc = encoder.context("no video encoder")?;
 
     // Tracks the file gets. The mic goes into the main track so every
     // player plays it; the separate game and mic tracks cost two more
@@ -422,12 +437,15 @@ fn run(args: Args) -> Result<()> {
     };
     log::info!("recording, ctrl+c to stop");
 
-    if args.control {
-        spawn_control(ctl_tx, clip_secs)?;
+    let (shots, writer) = if args.control {
+        let (shots, requests, writer) = screenshot::Screenshots::start(layout)?;
+        spawn_control(ctl_tx, clip_secs, requests)?;
+        (Some(shots), Some(writer))
     } else {
         drop(ctl_tx);
-    }
-    let result = capture_loop(&args, fps, &kms, view.as_mut(), &mut gpu, &mut enc, start, (&tx, &commands), &counters);
+        (None, None)
+    };
+    let result = capture_loop(&args, fps, &kms, view.as_mut(), &mut gpu, &mut enc, start, (&tx, &commands), &counters, shots);
     // Hand SteamVR's settings back and disconnect while our device exists.
     drop(view);
     drop(vr);
@@ -448,6 +466,9 @@ fn run(args: Args) -> Result<()> {
     }
     drop(tx);
 
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
     let stats = muxer.join().map_err(|_| anyhow::anyhow!("the muxer thread crashed"))?;
     result?;
     let stats = stats?;
@@ -470,6 +491,7 @@ fn capture_loop(
     start: Duration,
     (tx, commands): (&mpsc::Sender<mux::Msg>, &mpsc::Receiver<mux::Msg>),
     counters: &perf::Counters,
+    mut shots: Option<screenshot::Screenshots>,
 ) -> Result<()> {
     let interval = Duration::from_secs_f64(1.0 / fps as f64);
     let tolerance = Duration::from_secs_f64(0.5 / kms.refresh_hz.max(1.0));
@@ -512,6 +534,9 @@ fn capture_loop(
             }
             send(tx, cmd)?;
         }
+        if let Some(shots) = &mut shots {
+            shots.poll();
+        }
         let vblank = match kms.wait_vblank() {
             Ok(t) => t,
             Err(_) if STOP.load(Ordering::Relaxed) => break,
@@ -549,6 +574,12 @@ fn capture_loop(
             _ => {}
         }
         if paused_since.is_some() {
+            if shots.as_ref().is_some_and(screenshot::Screenshots::pending) {
+                if let Err(e) = capture_frame(kms, view.as_deref_mut(), gpu, enc, None, shots.as_mut()) {
+                    log::warn!("skipping a paused screenshot frame: {e:#}");
+                    gpu.clear_sources();
+                }
+            }
             continue;
         }
 
@@ -608,11 +639,7 @@ fn capture_loop(
             due += interval * step;
         }
 
-        let grabbed = match view.as_deref_mut() {
-            Some(v) => capture_headset(v, gpu, enc, now),
-            None => capture_frame(kms, gpu, enc, now),
-        };
-        match grabbed {
+        match capture_frame(kms, view.as_deref_mut(), gpu, enc, Some(now), shots.as_mut()) {
             Ok(Some(t)) => {
                 gpu_time += t;
                 captured += 1;
@@ -659,9 +686,46 @@ fn capture_loop(
     Ok(())
 }
 
-/// Grabs whatever the panel shows right now into the encoder. None when the
-/// encoder is still busy with earlier frames.
-fn capture_frame(kms: &Kms, gpu: &mut Gpu, enc: &mut Encoder, now: Duration) -> Result<Option<Duration>> {
+fn capture_frame(
+    kms: &Kms,
+    view: Option<&mut headset_view::HeadsetView>,
+    gpu: &mut Gpu,
+    enc: &mut Encoder,
+    now: Option<Duration>,
+    shots: Option<&mut screenshot::Screenshots>,
+) -> Result<Option<Duration>> {
+    let held = shots.as_ref().and_then(|s| s.held_slot());
+    let Some(slot) = enc.free_slot(held)? else { return Ok(None) };
+    let Some(t) = convert_frame(kms, view, gpu, slot)? else { return Ok(None) };
+    let fd = &gpu.targets()[slot].fd;
+    if let Some(now) = now {
+        enc.queue_frame(slot, fd.as_raw_fd(), now.as_micros() as u64)?;
+    }
+    if let Some(shots) = shots {
+        shots.capture(fd, slot);
+    }
+    Ok(Some(t))
+}
+
+fn capture_still(kms: &Kms, mut view: Option<&mut headset_view::HeadsetView>, gpu: &mut Gpu) -> Result<()> {
+    let start = Instant::now();
+    while start.elapsed() < screenshot::TIMEOUT && !STOP.load(Ordering::Relaxed) {
+        kms.wait_vblank()?;
+        if convert_frame(kms, view.as_deref_mut(), gpu, 0)?.is_some() {
+            return Ok(());
+        }
+    }
+    bail!("no picture from the headset")
+}
+
+fn convert_frame(kms: &Kms, view: Option<&mut headset_view::HeadsetView>, gpu: &mut Gpu, slot: usize) -> Result<Option<Duration>> {
+    if let Some(view) = view {
+        let Some(frame) = view.acquire()? else { return Ok(None) };
+        if gpu.copy_size() != Some((frame.width, frame.height)) {
+            gpu.add_copy_source(frame.width, frame.height)?;
+        }
+        return gpu.convert_copied(frame.image, frame.origin, slot).map(Some);
+    }
     let Some(fb) = kms.current_fb()? else { return Ok(None) };
     // Exported every frame: framebuffer ids get recycled when the compositor
     // rebuilds its swapchain, the buffer behind them is what identifies them.
@@ -671,22 +735,7 @@ fn capture_frame(kms: &Kms, gpu: &mut Gpu, enc: &mut Encoder, now: Duration) -> 
     if !gpu.has_source(fb, id) {
         gpu.add_source(buf, id)?;
     }
-    let Some(slot) = enc.free_slot()? else { return Ok(None) };
-    let t = gpu.convert(fb, id, slot)?;
-    enc.queue_frame(slot, gpu.targets()[slot].fd.as_raw_fd(), now.as_micros() as u64)?;
-    Ok(Some(t))
-}
-
-/// Grabs SteamVR's newest headset view frame into the encoder.
-fn capture_headset(view: &mut headset_view::HeadsetView, gpu: &mut Gpu, enc: &mut Encoder, now: Duration) -> Result<Option<Duration>> {
-    let Some(frame) = view.acquire()? else { return Ok(None) };
-    if gpu.copy_size() != Some((frame.width, frame.height)) {
-        gpu.add_copy_source(frame.width, frame.height)?;
-    }
-    let Some(slot) = enc.free_slot()? else { return Ok(None) };
-    let t = gpu.convert_copied(frame.image, frame.origin, slot)?;
-    enc.queue_frame(slot, gpu.targets()[slot].fd.as_raw_fd(), now.as_micros() as u64)?;
-    Ok(Some(t))
+    gpu.convert(fb, id, slot).map(Some)
 }
 
 fn send(tx: &mpsc::Sender<mux::Msg>, msg: mux::Msg) -> Result<()> {
@@ -777,7 +826,7 @@ const DEFAULT_CLIP_SECS: u32 = 30;
 
 /// Reads commands from the dashboard tab. Pausing goes straight to the
 /// capture loop's flag, the rest gets passed along through `ctl`.
-fn spawn_control(ctl: mpsc::Sender<mux::Msg>, default_secs: u32) -> Result<()> {
+fn spawn_control(ctl: mpsc::Sender<mux::Msg>, default_secs: u32, shots: mpsc::SyncSender<PathBuf>) -> Result<()> {
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for line in std::io::stdin().lines() {
             let Ok(line) = line else { break };
@@ -791,6 +840,12 @@ fn spawn_control(ctl: mpsc::Sender<mux::Msg>, default_secs: u32) -> Result<()> {
                     continue;
                 }
                 Ok(control::Command::Quit) => break,
+                Ok(control::Command::Screenshot(path)) => {
+                    if shots.try_send(path).is_err() {
+                        println!("failed screenshot Already saving a screenshot");
+                    }
+                    continue;
+                }
                 Ok(control::Command::Record(path)) => create_parent(&path).map(|_| mux::Msg::Record(path)),
                 Ok(control::Command::Live(path)) => Ok(mux::Msg::Live(path)),
                 Ok(control::Command::Keyframe) => Ok(mux::Msg::Keyframe),

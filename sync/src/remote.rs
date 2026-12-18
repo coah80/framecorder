@@ -14,7 +14,7 @@ use crate::config::{write_atomic, Paths};
 const ANSWER_WITHIN: Duration = Duration::from_secs(4);
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
-pub const COMMANDS: [&str; 4] = ["record", "stop", "clip", "live"];
+pub const COMMANDS: [&str; 5] = ["record", "stop", "clip", "live", "screenshot"];
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -39,6 +39,7 @@ pub fn status(paths: &Paths) -> Value {
     let since = if running { now_ms().saturating_sub(s["at"].as_u64().unwrap_or(0)) } else { 0 };
     json!({
         "available": true,
+        "screenshots": s["screenshots"].as_bool().unwrap_or(false),
         "live_capture": s["live_capture"].as_bool().unwrap_or(false),
         "live_viewers": read(&paths.state.join("live.json")).filter(alive).and_then(|s| s["viewers"].as_u64()).unwrap_or(0),
         "ready": s["ready"].as_bool().unwrap_or(false),
@@ -61,7 +62,7 @@ impl Remote {
     /// how that went. Returns the new status, or a status code and why not.
     pub fn send(&self, paths: &Paths, what: &str, from: &str) -> Result<Value, (u16, String)> {
         if !COMMANDS.contains(&what) {
-            return Err((400, format!("can't {what}, only record, stop or clip")));
+            return Err((400, format!("can't {what}, unknown command")));
         }
         if !read(&paths.status()).is_some_and(|s| alive(&s)) {
             return Err((503, "framecorder isn't open on the headset. it starts with SteamVR".into()));

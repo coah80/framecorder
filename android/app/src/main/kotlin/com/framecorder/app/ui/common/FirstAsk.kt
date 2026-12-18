@@ -37,7 +37,7 @@ fun FirstAsk(wants: List<String>, onDismiss: () -> Unit, onContinue: () -> Unit)
                 Line(FcIcons.Library, "videos", VIDEO_PERMISSION_WHY)
             }
             if (Manifest.permission.POST_NOTIFICATIONS in wants) {
-                Line(FcIcons.Bell, "notifications", "when a clip arrives")
+                Line(FcIcons.Bell, "notifications", "when a file arrives")
             }
             Button(onClick = onContinue, shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) { Text("ok") }
         }

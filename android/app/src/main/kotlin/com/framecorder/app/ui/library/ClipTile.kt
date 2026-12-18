@@ -70,8 +70,8 @@ fun ClipTile(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val recording = clip.kind != "clip"
-    val said = listOfNotNull(if (recording) "recording" else "clip", "${day(clip.created)}, ${time(clip.created)}", clip.durationS?.let(::length))
+    val recording = clip.kind == "recording"
+    val said = listOfNotNull(clip.kind, "${day(clip.created)}, ${time(clip.created)}", clip.durationS?.let(::length))
     // how far into its selected look the tile is
     val picked by animateFloatAsState(if (selected) 1f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "picked")
     Box(
@@ -81,6 +81,7 @@ fun ClipTile(
             .sharedClip(clip.key, shape)
             .clickable(
                 onClickLabel = when {
+                    !selecting && clip.kind == "screenshot" -> "view"
                     !selecting -> "play"
                     selected -> "deselect"
                     else -> "select"
@@ -103,9 +104,9 @@ fun ClipTile(
                 this.shape = RoundedCornerShape(lerp(3.dp, 14.dp, picked))
                 this.clip = true
             },
-        ) {
+        ) picture@{
             ClipThumbnail(clip, gallery, Modifier.fillMaxSize())
-            // just enough shade up top for the length to read on a bright picture
+            if (clip.kind == "screenshot") return@picture
             Box(
                 Modifier
                     .align(Alignment.TopCenter)

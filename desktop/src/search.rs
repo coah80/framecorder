@@ -22,7 +22,7 @@ pub fn hit(clip: &Clip, query: &str, today: NaiveDate) -> bool {
 /// 2026"), its kind and its name
 fn words(clip: &Clip, today: NaiveDate) -> String {
     let t = format::local(clip.created);
-    let kind = if clip.is_clip { "clip" } else { "recording" };
+    let kind = &clip.kind;
     format!(
         "{} {} {} {} {} {} {}",
         format::time(clip.created),
@@ -49,7 +49,7 @@ mod tests {
             key: "demo/1".into(),
             host: "demo".into(),
             name: "2026-09-29_15-42-10.mp4".into(),
-            is_clip,
+            kind: if is_clip { "clip" } else { "recording" }.into(),
             size: 1,
             created: created.timestamp(),
             duration_s: None,

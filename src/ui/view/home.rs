@@ -194,22 +194,25 @@ fn record_card(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) {
         c.text_centered(f, Face::Body, 15.0, cx, cy + 284.0, &room, color, 1.0);
     }
 
-    // Clips: the switch, a button to clip right now, and what's going on.
     let inset = 36.0;
     let row_y = r.y + r.h - 116.0;
-    let w = (r.w - 2.0 * inset - 14.0) / 2.0;
-    toggle(c, f, m, hits, Rect::new(r.x + inset, row_y, w, 52.0), "Clips", Action::Clips, s.clips, recording);
+    let w = (r.w - 2.0 * inset - 28.0) / 3.0;
+    let button = |i: f32| Rect::new(r.x + inset + i * (w + 14.0), row_y, w, 52.0);
+    toggle(c, f, m, hits, button(0.0), "Clips", Action::Clips, s.clips, recording);
 
-    let pill = Rect::new(r.x + inset + w + 14.0, row_y, w, 52.0);
-    let can_clip = s.clips && !recording && !m.clip_cooling;
-    let hovered = can_clip && m.over(pill);
-    let alpha = if can_clip { 1.0 } else { 0.4 };
-    c.fill_rrect(pill, 14.0, MAUVE, if hovered { 0.22 } else { 0.12 } * alpha);
-    c.stroke_rrect(pill, 14.0, 1.5, MAUVE, if hovered { 0.9 } else { 0.5 } * alpha);
-    let (px, py) = pill.center();
-    c.text_centered(f, Face::BodyMedium, 18.0, px, py + 6.5, "Clip now", MAUVE, alpha);
-    if can_clip {
-        hits.push(Hit { rect: pill, action: Action::ClipNow });
+    for (pill, name, action, enabled) in [
+        (button(1.0), "Clip now", Action::ClipNow, s.clips && !recording && !m.clip_cooling),
+        (button(2.0), m.screenshot.unwrap_or("Screenshot"), Action::Screenshot, m.screenshot.is_none()),
+    ] {
+        let hovered = enabled && m.over(pill);
+        let alpha = if enabled || action == Action::Screenshot { 1.0 } else { 0.4 };
+        c.fill_rrect(pill, 14.0, MAUVE, if hovered { 0.22 } else { 0.12 } * alpha);
+        c.stroke_rrect(pill, 14.0, 1.5, MAUVE, if hovered { 0.9 } else { 0.5 } * alpha);
+        let (px, py) = pill.center();
+        c.text_centered(f, Face::BodyMedium, 18.0, px, py + 6.5, name, MAUVE, alpha);
+        if enabled {
+            hits.push(Hit { rect: pill, action });
+        }
     }
 
     if s.clips && recording {

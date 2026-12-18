@@ -56,7 +56,9 @@ pub struct Input {
     table: *const *const c_void,
     set: u64,
     clip: u64,
+    screenshot: u64,
     buzz: u64,
+    screenshot_buzz: u64,
     left_hand: u64,
 }
 
@@ -114,33 +116,35 @@ impl Input {
             table,
             set: handle(SLOT_ACTION_SET, SET)?,
             clip: handle(SLOT_ACTION, CLIP)?,
+            screenshot: handle(SLOT_ACTION, "/actions/framecorder/in/screenshot")?,
             buzz: handle(SLOT_ACTION, BUZZ)?,
+            screenshot_buzz: handle(SLOT_ACTION, "/actions/framecorder/out/screenshot_haptic")?,
             left_hand: handle(SLOT_SOURCE, "/user/hand/left")?,
         })
     }
 
-    /// True once each time the clip binding fires.
-    pub fn clip_pressed(&self) -> bool {
+    pub fn pressed(&self) -> (bool, bool) {
         let mut active = ActiveSet { set: self.set, restricted_to_device: 0, secondary_set: 0, padding: 0, priority: 0 };
-        let mut data = DigitalData::default();
         unsafe {
             let update: unsafe extern "C" fn(*mut ActiveSet, u32, u32) -> i32 = slot(self.table, SLOT_UPDATE);
             if update(&mut active, std::mem::size_of::<ActiveSet>() as u32, 1) != 0 {
-                return false;
+                return (false, false);
             }
             let get: unsafe extern "C" fn(u64, *mut DigitalData, u32, u64) -> i32 = slot(self.table, SLOT_DIGITAL);
-            if get(self.clip, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) != 0 {
-                return false;
-            }
+            let pressed = |action| {
+                let mut data = DigitalData::default();
+                get(action, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) == 0
+                    && data.active && data.state && data.changed
+            };
+            (pressed(self.clip), pressed(self.screenshot))
         }
-        data.active && data.state && data.changed
     }
 
     /// A short buzz on whichever hand the binding is on.
-    pub fn buzz(&self) {
+    pub fn buzz(&self, screenshot: bool) {
         unsafe {
             let f: unsafe extern "C" fn(u64, f32, f32, f32, f32, u64) -> i32 = slot(self.table, SLOT_HAPTIC);
-            f(self.buzz, 0.0, 0.08, 160.0, 0.6, 0);
+            f(if screenshot { self.screenshot_buzz } else { self.buzz }, 0.0, 0.08, 160.0, 0.6, 0);
         }
     }
 

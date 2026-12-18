@@ -10,7 +10,7 @@ use framecorder_app_lib::core::engine::{Progress, State, Status};
 use framecorder_app_lib::core::live::{LivePhase, LiveStatus};
 use framecorder_app_lib::core::report::Sent;
 
-use crate::app::{Batch, DesktopUpdate, FrameApp, Page, Speed};
+use crate::app::{Batch, DesktopUpdate, Filter, FrameApp, Page, Speed};
 use crate::check::{Check, Outcome, Step};
 use crate::preview::{self, Note};
 use crate::remote::Live;
@@ -20,6 +20,7 @@ use crate::sync::Clip;
 
 pub const SCREENS: &[&str] = &[
     "clips",
+    "screenshots",
     "list",
     "clips-selecting",
     "list-selecting",
@@ -99,13 +100,13 @@ fn clips() -> Vec<Clip> {
             host: "demo".into(),
             // named the way the frame names them
             name: at(d, h, m).format("%Y-%m-%d_%H-%M-%S.mp4").to_string(),
-            is_clip,
+            kind: if is_clip { "clip" } else { "recording" }.into(),
             size,
             created: at(d, h, m).timestamp(),
             duration_s: Some(len),
             // landed a few minutes after it was saved
             synced_at: at(d, h, m).timestamp() + 180,
-            location: place(i, &at(d, h, m).format("%Y-%m-%d_%H-%M-%S.mp4").to_string()),
+            location: place("clips", FILES[i], &at(d, h, m).format("%Y-%m-%d_%H-%M-%S.mp4").to_string()),
         })
         .collect()
 }
@@ -124,9 +125,9 @@ const FILES: [&[u8]; 9] = [
     include_bytes!("../assets/demo/clip8.mp4"),
 ];
 
-fn place(i: usize, name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join("framecorder-demo").join("clips").join(name);
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| std::fs::write(&path, FILES[i % FILES.len()]));
+fn place(dir: &str, bytes: &[u8], name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join("framecorder-demo").join(dir).join(name);
+    let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| std::fs::write(&path, bytes));
     if let Err(e) = written {
         log::warn!("couldn't write the demo clip {}: {e}", path.display());
     }
@@ -135,7 +136,7 @@ fn place(i: usize, name: &str) -> PathBuf {
 
 /// a frame with its tab up and a 30 s clip buffer going
 fn remote() -> Remote {
-    Remote { available: true, ready: true, recording: false, running: false, elapsed_ms: 0, clips: Some(30), clip_ready: true, live_viewers: Some(0) }
+    Remote { available: true, ready: true, recording: false, running: false, elapsed_ms: 0, clips: Some(30), clip_ready: true, screenshots: true, live_viewers: Some(0) }
 }
 
 fn recording() -> Recording {
@@ -217,6 +218,23 @@ fn seed_report(app: &mut FrameApp, phase: Phase) {
 
 pub fn seed(app: &mut FrameApp, screen: &str) {
     app.clips = clips();
+    let png = include_bytes!("../../site/img/tab-home.png");
+    let created = app.clips[0].created + 60;
+    let name = crate::format::local(created).format("%Y-%m-%d_%H-%M-%S.png").to_string();
+    app.clips.insert(0, Clip {
+        key: "demo/screenshot".into(),
+        host: "demo".into(),
+        kind: "screenshot".into(),
+        size: png.len() as u64,
+        created,
+        duration_s: None,
+        synced_at: created + 180,
+        location: place("screenshots", png, &name),
+        name,
+    });
+    if screen == "screenshots" {
+        app.filter = Filter::Screenshot;
+    }
     app.statuses = vec![status(State::Connected, false)];
     if screen.starts_with("frame") {
         app.page = Page::Frame;
@@ -362,7 +380,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         }
         // a frame too old to blend: it doesn't say who's watching, so the choice is greyed
         "frame-no-blend" => {
-            let old = Remote { live_viewers: None, ..remote() };
+            let old = Remote { screenshots: false, live_viewers: None, ..remote() };
             let rec = Recording { resolution: None, record_tab: None, ..recording() };
             app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(old)) });
         }
@@ -376,7 +394,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         "live-error" => seed_live(app, Some(LivePhase::Error), false),
         "live-old" => {
             seed_live(app, None, false);
-            app.live.insert("demo".into(), live(Some(Remote { live_viewers: None, ..remote() })));
+            app.live.insert("demo".into(), live(Some(Remote { screenshots: false, live_viewers: None, ..remote() })));
         }
         "live-no-ffmpeg" => {
             seed_live(app, Some(LivePhase::Live), false);

@@ -174,6 +174,7 @@ impl Mock {
                 self.toast = Some((format!("Clipped the last {} s", s.clip_secs), true));
             }
             Action::ClipNow => {}
+            Action::Screenshot => self.toast = Some(("Screenshot saved".into(), true)),
             Action::Open(section) => self.go(Screen::Settings(section)),
             Action::Close => self.go(Screen::Home),
             Action::Step(step) => self.go(Screen::Onboarding(step)),
@@ -282,6 +283,7 @@ impl Mock {
                 update: &self.update,
             },
             clip_cooling: self.clipped_at.is_some(),
+            screenshot: None,
             live_viewers: 0,
             report: ReportView { text: &self.text, typing: self.typing, summary: Some(&summary), phase },
             unlocked: self.unlocked,

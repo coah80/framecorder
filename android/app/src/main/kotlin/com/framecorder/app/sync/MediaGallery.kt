@@ -11,16 +11,12 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
-import com.framecorder.app.ui.common.videoMime
+import com.framecorder.app.ui.common.mediaMime
 import com.framecorder.core.CoreException
 import com.framecorder.core.Gallery
 import java.io.File
 import java.io.FileInputStream
 
-/**
- * Where finished downloads go: MediaStore, under Movies/framecorder (clips
- * in /clips), so they show up in the phone's gallery like any video.
- */
 class MediaGallery(private val context: Context) : Gallery {
     private val resolver = context.contentResolver
     private val thumbs = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
@@ -29,17 +25,17 @@ class MediaGallery(private val context: Context) : Gallery {
 
     override fun completed(name: String, size: ULong, subdir: String): String? {
         try {
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val selection = "${MediaStore.Video.Media.DISPLAY_NAME} = ? AND ${MediaStore.Video.Media.SIZE} = ? AND " +
-                "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND ${MediaStore.Video.Media.IS_PENDING} = 0"
-            val args = arrayOf(name, size.toString(), folder(subdir))
-            val cursor = resolver.query(collection, arrayOf(MediaStore.Video.Media._ID), selection, args, null)
-                ?: error("MediaStore couldn't check the saved videos")
+            val (collection, folder) = destination(name, subdir)
+            val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ? AND " +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+            val args = arrayOf(name, size.toString(), folder)
+            val cursor = resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), selection, args, null)
+                ?: error("MediaStore couldn't check the saved files")
             return cursor.use {
                 if (it.moveToFirst()) ContentUris.withAppendedId(collection, it.getLong(0)).toString() else null
             }
         } catch (e: Exception) {
-            throw CoreException.Failed("couldn't check the saved videos: ${e.message}")
+            throw CoreException.Failed("couldn't check the saved files: ${e.message}")
         }
     }
 
@@ -51,25 +47,31 @@ class MediaGallery(private val context: Context) : Gallery {
         }
     }
 
-    private fun folder(subdir: String): String =
-        listOf(Environment.DIRECTORY_MOVIES, "framecorder", subdir).filter { it.isNotEmpty() }.joinToString("/", postfix = "/")
+    private fun destination(name: String, subdir: String): Pair<Uri, String> {
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        if (subdir == "screenshots" || mediaMime(name) == "image/png") {
+            return MediaStore.Images.Media.getContentUri(volume) to "${Environment.DIRECTORY_PICTURES}/Framecorder/"
+        }
+        val folder = listOf(Environment.DIRECTORY_MOVIES, "framecorder", subdir).filter { it.isNotEmpty() }.joinToString("/", postfix = "/")
+        return MediaStore.Video.Media.getContentUri(volume) to folder
+    }
 
     private fun copyIn(source: File, name: String, subdir: String): Uri {
+        val (collection, folder) = destination(name, subdir)
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, videoMime(name))
-            put(MediaStore.Video.Media.RELATIVE_PATH, folder(subdir))
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mediaMime(name))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val uri = resolver.insert(collection, values) ?: error("MediaStore said no")
         try {
             resolver.openOutputStream(uri)?.use { out ->
                 FileInputStream(source).use { it.copyTo(out, 1 shl 20) }
             } ?: error("couldn't open the new file")
             values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) == 1) { "MediaStore could not publish the file" }
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
@@ -85,7 +87,7 @@ class MediaGallery(private val context: Context) : Gallery {
      * where MediaStore's own would show a number.
      */
     fun file(location: String): File? = runCatching {
-        val columns = arrayOf(MediaStore.Video.Media.RELATIVE_PATH, MediaStore.Video.Media.DISPLAY_NAME)
+        val columns = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME)
         resolver.query(Uri.parse(location), columns, null, null, null)?.use { c ->
             if (!c.moveToFirst()) return null
             File(Environment.getExternalStorageDirectory(), c.getString(0) + c.getString(1)).takeIf { it.canRead() }
@@ -94,7 +96,7 @@ class MediaGallery(private val context: Context) : Gallery {
 
     /** Whether the file's still there (it may have been deleted in the gallery app). */
     fun exists(location: String): Boolean = runCatching {
-        resolver.query(Uri.parse(location), arrayOf(MediaStore.Video.Media._ID), null, null, null)?.use { it.count > 0 } ?: false
+        resolver.query(Uri.parse(location), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count > 0 } ?: false
     }.getOrDefault(false)
 
     /** A frame of the video, made by the phone. Null if it can't be read. Call off the main thread. */
