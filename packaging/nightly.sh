@@ -10,10 +10,9 @@ esac
 
 cd "$(dirname "$0")/.."
 exec </dev/null
-run=$(gh run list --branch dev --status success --limit 30 --json databaseId,workflowName --jq '[.[] | select(.workflowName == "nightly")][0].databaseId | select(. != null)')
-scheduled=$(gh run list --event schedule --status success --limit 30 --json databaseId,workflowName --jq '.[] | select(.workflowName == "nightly") | .databaseId')
-for id in $scheduled; do
-    [ "$id" -gt "${run:-0}" ] || break
+run=""
+candidates=$(gh run list --status success --limit 30 --json databaseId,workflowName --jq '.[] | select(.workflowName == "nightly") | .databaseId')
+for id in $candidates; do
     result=$(gh run view "$id" --json jobs --jq '.jobs[] | select(.name == "headset") | .conclusion')
     if [ "$result" = success ]; then
         run=$id

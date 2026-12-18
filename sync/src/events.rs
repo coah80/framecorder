@@ -31,11 +31,6 @@ impl Hub {
         rx
     }
 
-    #[cfg(test)]
-    pub fn listeners(&self) -> usize {
-        self.subs.lock().unwrap().len()
-    }
-
     pub fn send(&self, change: &Change) {
         self.push(sse_message(change).into(), change.is_screenshot());
     }
@@ -67,7 +62,7 @@ pub fn clip_json(clip: &Clip) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::sync::mpsc::TryRecvError;
 
     #[test]
     fn one_stream_per_device() {
@@ -75,20 +70,22 @@ mod tests {
         let old = hub.subscribe("a", false);
         let other = hub.subscribe("b", true);
         let new = hub.subscribe("a", false);
-        assert!(matches!(old.recv_timeout(Duration::from_millis(10)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)));
+        assert_eq!(old.try_recv(), Err(TryRecvError::Disconnected));
         hub.send(&Change::Removed("r-x".into()));
         assert!(new.try_recv().is_ok());
         assert!(other.try_recv().is_ok());
-        assert_eq!(hub.listeners(), 2);
     }
 
     #[test]
     fn slow_listeners_get_dropped() {
         let hub = Hub::default();
-        let _rx = hub.subscribe("a", false);
+        let rx = hub.subscribe("a", false);
         for _ in 0..=BACKLOG {
             hub.send(&Change::Removed("r-x".into()));
         }
-        assert_eq!(hub.listeners(), 0);
+        for _ in 0..BACKLOG {
+            assert!(rx.try_recv().is_ok());
+        }
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
     }
 }

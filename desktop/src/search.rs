@@ -76,21 +76,16 @@ mod tests {
         for q in ["today", "monday", "4:42", "am", "recording", "yesterday 4pm", "oct"] {
             assert!(!hit(&c, q, today), "{q:?} shouldn't find it");
         }
-    }
-
-    #[test]
-    fn kind_and_relative_day_follow_the_clip() {
-        let (c, today) = clip(false);
-        assert!(hit(&c, "recording", today));
-        assert!(hit(&c, "recordings video", today));
-        let shot = Clip { kind: "screenshot".into(), name: "shot.PNG".into(), ..c.clone() };
+        let (rec, _) = clip(false);
+        assert!(hit(&rec, "recording", today));
+        assert!(hit(&rec, "recordings video", today));
+        assert!(!hit(&rec, "clip", today));
+        assert!(hit(&rec, "today", NaiveDate::from_ymd_opt(2026, 9, 29).unwrap()));
+        assert!(hit(&rec, "tue 29 sep", NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
+        let shot = Clip { kind: "screenshot".into(), name: "shot.PNG".into(), ..rec };
         for query in ["screenshots", "photo", "png", "tue image PNG"] {
             assert!(hit(&shot, query, today));
         }
         assert!(!hit(&shot, "photo video", today));
-        assert!(!hit(&c, "clip", today));
-        // the same clip, seen on its own day
-        assert!(hit(&c, "today", NaiveDate::from_ymd_opt(2026, 9, 29).unwrap()));
-        assert!(hit(&c, "tue 29 sep", NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
     }
 }

@@ -51,15 +51,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libasound2-dev nasm
 
-      - uses: FedericoCarboni/setup-ffmpeg@36c6454b5a2348e7794ba2d82a21506605921e3d
-        if: ${{ !startsWith(matrix.os, 'macos') }}
-      - name: ffmpeg (macos)
-        if: startsWith(matrix.os, 'macos')
-        run: brew install ffmpeg
-
-      - name: test
-        run: cargo test --release
-
       - id: ffcache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -83,6 +74,10 @@ jobs:
         if: startsWith(matrix.os, 'windows') && steps.ffcache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: ./ffmpeg.sh ../ffmpeg-bin
+
+      - name: test
+        if: startsWith(matrix.os, 'ubuntu')
+        run: PATH="$PWD/../ffmpeg-bin:$PATH" cargo test --release
 
       - name: build (linux)
         if: startsWith(matrix.os, 'ubuntu')

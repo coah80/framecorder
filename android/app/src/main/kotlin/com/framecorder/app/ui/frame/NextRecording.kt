@@ -74,17 +74,17 @@ private val Dominant = listOf("both:left" to "both, left dominant", "both:right"
  * with a dominant eye once it [dominant] can pick one. A blend with a dominant
  * eye is keyed "both:left" or "both:right", see [eyeKey] and [eyePatch].
  */
-fun eyeChoices(blend: Boolean, dominant: Boolean): List<Pair<String, String>> = when {
+internal fun eyeChoices(blend: Boolean, dominant: Boolean): List<Pair<String, String>> = when {
     !blend -> Eyes
     dominant -> Eyes + Dominant
     else -> Eyes + BlendedEye
 }
 
 /** The choice that's on for [eye] and [dominant], as [eyeChoices] keys them. */
-fun eyeKey(eye: String, dominant: String?): String = if (eye == "both" && dominant != null) "both:$dominant" else eye
+internal fun eyeKey(eye: String, dominant: String?): String = if (eye == "both" && dominant != null) "both:$dominant" else eye
 
 /** What picking [key] changes on the headset. */
-fun eyePatch(key: String): RecordingPatch = key.split(':').let { RecordingPatch(eye = it[0], dominant = it.getOrNull(1)) }
+internal fun eyePatch(key: String): RecordingPatch = key.split(':').let { RecordingPatch(eye = it[0], dominant = it.getOrNull(1)) }
 /** 0 is clips off, like the desktop app's. */
 private val Lengths = listOf(0u to "off", 15u to "15 s", 30u to "30 s", 60u to "1 min", 120u to "2 min")
 

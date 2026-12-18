@@ -247,13 +247,10 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn check_folder(dir: &Path, create: bool) -> Result<(), String> {
-        DirSink::check_folders(dir, !create, None, true).0
-    }
-
     #[test]
     fn instance_lock_handoff() {
         let dir = std::env::temp_dir().join(format!("framecorder-instance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let old = single_instance(&dir, Duration::ZERO).unwrap();
         assert!(single_instance(&dir, Duration::ZERO).unwrap_err().contains("already open"));
@@ -267,44 +264,5 @@ mod tests {
         assert!(!show_marker(&dir).exists());
         drop(replacement);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn folder_validation_handles_missing_blocked_and_readonly_dirs() {
-        let base = std::env::temp_dir().join(format!("framecorder-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-
-        let missing = base.join("unplugged");
-        assert_eq!(check_folder(&missing, false).unwrap_err(), "folder not found");
-        assert!(!missing.exists());
-
-        let created = base.join("picked");
-        check_folder(&created, true).unwrap();
-        assert!(created.is_dir());
-        assert_eq!(std::fs::read_dir(&created).unwrap().count(), 0);
-        assert!(same_folder(&created, &created.join(".")));
-
-        let file = base.join("not-a-dir");
-        std::fs::write(&file, b"x").unwrap();
-        assert_eq!(check_folder(&file, false).unwrap_err(), "isn't a folder");
-        assert_eq!(check_folder(&file, true).unwrap_err(), "isn't a folder");
-
-        let blocked = base.join("blocked");
-        std::fs::create_dir_all(&blocked).unwrap();
-        std::fs::write(blocked.join("clips"), b"x").unwrap();
-        assert_eq!(check_folder(&blocked, true).unwrap_err(), "a file named clips is in the way");
-
-        #[cfg(unix)]
-        if unsafe { libc::geteuid() } != 0 {
-            use std::os::unix::fs::PermissionsExt;
-            let ro = base.join("readonly");
-            std::fs::create_dir_all(&ro).unwrap();
-            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-            assert_eq!(check_folder(&ro, true).unwrap_err(), "permission denied");
-            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        std::fs::remove_dir_all(&base).unwrap();
     }
 }

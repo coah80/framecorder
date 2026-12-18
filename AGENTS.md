@@ -81,7 +81,7 @@ The most common defect here is a change that works on the path you tested and is
 
 - `dev` is where work happens. Commit and push there as you go.
 - `main` is what's released. The site deploys from it, and installs, updates and app downloads all come from its releases. It takes nothing but a release merged in from `dev`.
-- Pushing to `dev` builds unsigned nightly artifacts in CI, and changes nothing for users until signed locally with `packaging/nightly.sh`.
+- Pushing to `dev` changes nothing for anyone and runs no CI.
 - Merge PRs into `dev` with a merge commit or a rebase. Merge `dev` into `main` with a plain merge commit, never a squash, so every contributor's commits land on `main` under their name.
 
 ## Developing
@@ -156,7 +156,7 @@ A regression test has to fail on the code before the fix, for the right reason. 
 
 ## Shipping
 
-**Nightly builds.** `nightly.yml` builds on pushes to `dev`, and also checks `dev` at 06:00 UTC once on the default branch (skipping commits already on `dev-build`). Both nightly and release builds use the desktop matrix in `desktop.yml`.
+**Nightly builds.** `nightly.yml` checks `dev` once daily at 09:00 UTC and only builds when `dev` has new commits not yet on `dev-build`. Pushes to `dev` do not run CI; pushes to `nightly` or manual dispatch do. Both nightly and release builds use the desktop matrix in `desktop.yml`.
 
 Review the successful run before publishing. Run `packaging/nightly.sh` locally with `gh`, `jq` and the release key. It signs the headset and desktop downloads and publishes them with the installer to the `dev-build` prerelease. Use `--force` to republish the same commit. Keep the key out of Actions.
 

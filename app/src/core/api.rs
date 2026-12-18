@@ -604,14 +604,14 @@ pub struct SseEvent {
 }
 
 #[derive(Default)]
-pub struct SseParser {
+struct SseParser {
     buf: String,
     event: String,
     data: Vec<String>,
 }
 
 impl SseParser {
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
         self.buf.push_str(&String::from_utf8_lossy(bytes));
         let mut out = Vec::new();
         while let Some(nl) = self.buf.find('\n') {
@@ -726,18 +726,6 @@ mod tests {
         assert!(!next.is_finished());
         tokio::time::advance(Duration::from_secs(60)).await;
         assert_eq!(next.await.unwrap().unwrap_err(), ApiError::Unreachable("the frame went quiet".into()));
-    }
-
-    #[test]
-    fn recording_eye_accepts_blended_and_future_values() {
-        for eye in ["left", "right", "both", "future"] {
-            let value = serde_json::json!({"shape":"wide", "quality":"high", "fps":"auto",
-                "game_audio":true, "mic":true, "clips":true, "clip":30, "eye":eye});
-            let recording: Recording = serde_json::from_value(value).unwrap();
-            assert_eq!(recording.eye.as_deref(), Some(eye));
-            let patch = RecordingPatch { eye: recording.eye, ..RecordingPatch::default() };
-            assert_eq!(serde_json::to_value(patch).unwrap(), serde_json::json!({"eye":eye}));
-        }
     }
 
     #[test]

@@ -135,10 +135,18 @@ impl Ring {
         }
     }
 
-    /// Keeps everything in memory, for tests.
     #[cfg(test)]
     fn in_memory(secs: u32, fps: u32) -> Self {
-        Self { spill: None, ..Self::new(secs, fps) }
+        Self {
+            keep: secs as i64 * fps as i64,
+            fps: fps as i64,
+            packets: VecDeque::new(),
+            keyframes: VecDeque::new(),
+            newest: None,
+            newest_audio: 0,
+            bytes: 0,
+            spill: None,
+        }
     }
 
     pub fn bytes(&self) -> usize {
@@ -272,18 +280,13 @@ mod tests {
     #[test]
     fn keeps_about_what_it_should() {
         let mut ring = Ring::in_memory(5, FPS);
+        assert!(ring.snapshot(10).is_none());
         fill(&mut ring, 60);
         let frames: Vec<i64> = ring.packets.iter().filter(|p| p.stream == 0).map(|p| p.pts).collect();
-        // Newest is 599; 5 s back is 550, the keyframe before that is 540.
         assert_eq!(frames.first(), Some(&540));
         assert_eq!(frames.last(), Some(&599));
         let total: usize = ring.packets.iter().map(|p| p.data.len()).sum();
         assert_eq!(ring.bytes(), total);
-    }
-
-    #[test]
-    fn empty_ring_has_no_clip() {
-        assert!(Ring::in_memory(30, FPS).snapshot(10).is_none());
     }
 
     #[test]

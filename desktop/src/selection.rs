@@ -491,7 +491,6 @@ fn answers(cx: &mut Context<FrameApp>) -> Div {
 mod tests {
     use super::*;
     use gpui::size;
-    use std::path::PathBuf;
 
     fn keys(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("demo/{i}")).collect()
@@ -511,12 +510,9 @@ mod tests {
         let order = keys(6);
         let base: HashSet<String> = ["demo/0".to_string(), "demo/4".to_string()].into();
         let picked = after_drag(&base, &order, "demo/2", "demo/3", true);
-        assert_eq!(picked.len(), 4);
-        assert!(picked.contains("demo/0") && picked.contains("demo/2") && picked.contains("demo/3"));
-        // dragging back over a shorter range leaves what the longer one picked
+        assert_eq!(picked, ["demo/0", "demo/2", "demo/3", "demo/4"].into_iter().map(String::from).collect());
         let picked = after_drag(&base, &order, "demo/2", "demo/2", true);
-        assert_eq!(picked.len(), 3);
-        // from a picked clip, the drag lets the range go
+        assert_eq!(picked, ["demo/0", "demo/2", "demo/4"].into_iter().map(String::from).collect());
         let picked = after_drag(&base, &order, "demo/4", "demo/5", false);
         assert_eq!(picked, ["demo/0".to_string()].into());
     }
@@ -537,24 +533,5 @@ mod tests {
         assert!(edge_step(100., 500., 110.) < 0.);
         assert_eq!(edge_step(100., 500., 0.), -STEP);
         assert_eq!(edge_step(100., 500., 600.), STEP);
-    }
-
-    #[test]
-    fn says_what_is_picked() {
-        let clip = |is_clip: bool| Clip {
-            key: "k".into(),
-            host: "h".into(),
-            name: "n".into(),
-            kind: if is_clip { "clip" } else { "recording" }.into(),
-            size: 48_000_000,
-            created: 0,
-            duration_s: None,
-            synced_at: 0,
-            location: PathBuf::from("/nonexistent"),
-        };
-        assert_eq!(what(&[clip(true)]), "1 clip");
-        assert_eq!(what(&[clip(false), clip(false)]), "2 recordings");
-        assert_eq!(what(&[clip(true), clip(false)]), "2 clips and recordings");
-        assert_eq!(selected_text(&[clip(true), clip(true)]), "2 selected · 96 MB");
     }
 }

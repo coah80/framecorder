@@ -172,11 +172,26 @@ fn config(path: Option<PathBuf>, replay: Option<u32>) -> mux::Config {
     }
 }
 
-fn tempdir(name: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tempdir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("framecorder-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
@@ -249,81 +264,12 @@ fn recording_turns_the_replay_buffer_off() {
     assert!(d > 3.0 && d < 5.0, "clip after recording is {d} s");
 }
 
-/// What the session costs at headset-like rates: 40 Mbit/s at 72 fps, game
-/// audio and mic mixed into one track, with a replay buffer. Prints CPU time
-/// per second of recording and the buffer's memory.
-/// `cargo test --release session_cost -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn session_cost() {
-    const FPS: u32 = 72;
-    const SECS: u32 = 150;
-    let frame_bytes = 40_000_000 / 8 / FPS as usize;
-    for replay in [30, 60, 120] {
-        let (tx, rx) = mpsc::channel();
-        let cfg = mux::Config {
-            path: None,
-            replay_secs: Some(replay),
-            announce: false,
-            remux: false,
-            codec: Codec::Hevc,
-            width: 1920,
-            height: 1080,
-            fps: FPS,
-            audio_tracks: vec![TrackSpec { title: "Game + mic", inputs: vec![Source::Game, Source::Mic] }],
-            audio_bitrate: 192_000,
-            start_ns: 0,
-        };
-        let cpu = || {
-            let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-            unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut ru) };
-            ru.ru_utime.tv_sec as f64 + ru.ru_utime.tv_usec as f64 / 1e6 + ru.ru_stime.tv_sec as f64 + ru.ru_stime.tv_usec as f64 / 1e6
-        };
-        let session = std::thread::spawn(move || {
-            let before = cpu();
-            let stats = mux::run(cfg, rx);
-            (cpu() - before, stats)
-        });
-        // A fake HEVC stream: parameter sets on keyframes, an IDR or trailing slice NAL, filler.
-        let header = [0u8, 0, 0, 1, 0x40, 1, 0xaa, 0, 0, 0, 1, 0x42, 1, 0xbb, 0, 0, 0, 1, 0x44, 1, 0xcc];
-        let mut audio_at = 0usize;
-        for f in 0..(SECS * FPS) as u64 {
-            let t = f as f64 / FPS as f64;
-            let key = f % (FPS as u64 * 2) == 0;
-            let mut data = Vec::with_capacity(frame_bytes + header.len());
-            if key {
-                data.extend_from_slice(&header);
-            }
-            data.extend_from_slice(&[0, 0, 0, 1, if key { 0x26 } else { 0x02 }, 1]);
-            data.resize(frame_bytes, 0x55);
-            while (audio_at + CHUNK) as f64 / RATE as f64 <= t - 0.04 {
-                let time_ns = audio_at as u64 * 1_000_000_000 / RATE as u64;
-                for source in [Source::Game, Source::Mic] {
-                    tx.send(Msg::Audio(AudioChunk { source, time_ns, samples: tone(audio_at) })).unwrap();
-                }
-                audio_at += CHUNK;
-            }
-            tx.send(Msg::Video(VideoPacket { data, pts_us: f * 1_000_000 / FPS as u64, key })).unwrap();
-        }
-        drop(tx);
-        let (secs, stats) = session.join().unwrap();
-        stats.unwrap();
-        let ring_mb = frame_bytes as f64 * FPS as f64 * (replay as f64 + 2.0) / 1e6;
-        println!(
-            "replay {replay:>3} s: session thread {:.2}% of a core ({:.1} ms cpu per recorded second), ring about {ring_mb:.0} MB",
-            secs / SECS as f64 * 100.0,
-            secs / SECS as f64 * 1000.0
-        );
-    }
-}
-
 #[test]
 fn clips_cant_come_faster_than_one_a_second() {
     let dir = tempdir("twice");
     let (a, b, c) = (dir.join("a.mp4"), dir.join("b.mp4"), dir.join("c.mp4"));
     let extra = vec![
         (6.0, Msg::Clip { secs: 5, path: a.clone() }),
-        // Half a second later: too soon.
         (6.5, Msg::Clip { secs: 5, path: b.clone() }),
         (7.6, Msg::Clip { secs: 5, path: c.clone() }),
     ];
@@ -331,56 +277,6 @@ fn clips_cant_come_faster_than_one_a_second() {
     assert!(a.exists());
     assert!(!b.exists() && !dir.join("b.mp4.part").exists());
     assert!(c.exists());
-}
-
-/// Resident memory of this process, MB.
-fn rss_mb() -> f64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let kb: f64 = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
-    kb / 1024.0
-}
-
-/// How much memory a 30 s replay buffer adds while running.
-/// `cargo test --release memory_use -- --ignored --nocapture --test-threads 1`
-#[test]
-#[ignore]
-fn memory_use() {
-    // 40 s at 40 Mbit/s through a 30 s replay buffer.
-    let before = rss_mb();
-    let (tx, rx) = mpsc::channel();
-    let cfg = mux::Config {
-        path: None,
-        replay_secs: Some(30),
-        announce: false,
-        remux: false,
-        codec: Codec::Hevc,
-        width: 1920,
-        height: 1080,
-        fps: 72,
-        audio_tracks: vec![TrackSpec { title: "Game + mic", inputs: vec![Source::Game, Source::Mic] }],
-        audio_bitrate: 192_000,
-        start_ns: 0,
-    };
-    let session = std::thread::spawn(move || mux::run(cfg, rx));
-    let frame_bytes = 40_000_000 / 8 / 72;
-    let header = [0u8, 0, 0, 1, 0x40, 1, 0xaa, 0, 0, 0, 1, 0x42, 1, 0xbb, 0, 0, 0, 1, 0x44, 1, 0xcc];
-    let mut peak = 0.0f64;
-    for f in 0..40 * 72u64 {
-        let key = f % 144 == 0;
-        let mut data = if key { header.to_vec() } else { Vec::new() };
-        data.extend_from_slice(&[0, 0, 0, 1, if key { 0x26 } else { 0x02 }, 1]);
-        data.resize(frame_bytes, 0x55);
-        tx.send(Msg::Video(VideoPacket { data, pts_us: f * 1_000_000 / 72, key })).unwrap();
-        if f % 72 == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            peak = peak.max(rss_mb() - before);
-        }
-    }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    peak = peak.max(rss_mb() - before);
-    drop(tx);
-    session.join().unwrap().unwrap();
-    println!("30 s replay buffer at 40 Mbit/s: {peak:.0} MB");
 }
 
 #[test]
@@ -468,7 +364,6 @@ fn live_transport_demuxes_and_a_stalled_reader_cannot_stop_recording() {
                 assert!(duration.is_finite() && duration > 0.0 && duration < 7.0, "{duration}");
             }
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -500,7 +395,6 @@ fn half_rate_recording_reports_real_duration() {
     assert_eq!(saved.frames, (3 * FPS) as u64);
     assert!(close(saved.seconds(FPS), 6.0, 0.1), "reported {} s", saved.seconds(FPS));
     assert!(close(probe(&path)[0], 6.0, 0.1));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn padded(mut v: VideoPacket, size: usize) -> VideoPacket {
@@ -544,11 +438,15 @@ fn live_socket_capacity(dir: &Path) -> usize {
 #[test]
 fn big_keyframes_reach_a_busy_live_reader_whole() {
     use std::os::unix::net::UnixDatagram;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     let dir = tempdir("live-busy");
     let socket_path = dir.join("live.sock");
     let socket = UnixDatagram::bind(&socket_path).unwrap();
+    let seen_keys = Arc::new(AtomicUsize::new(0));
+    let reader_keys = seen_keys.clone();
     let reader = std::thread::spawn(move || {
         let mut buf = [0; 65536];
         let (mut gaps, mut keys, mut expected) = (0, 0, None);
@@ -562,32 +460,44 @@ fn big_keyframes_reach_a_busy_live_reader_whole() {
                 gaps += 1;
             }
             expected = Some(seq + 1);
-            keys += usize::from(buf[8] == 1);
+            if buf[8] == 1 {
+                keys += 1;
+                reader_keys.store(keys, Ordering::Release);
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
     });
-    let secs = 5;
-    let video = encode_video(secs).expect("no libx264 in this FFmpeg");
+    let video: Vec<_> = encode_video(3).expect("no libx264 in this FFmpeg");
     let mut cfg = config(None, None);
     cfg.audio_tracks.clear();
     let (tx, rx) = mpsc::channel();
     let session = std::thread::spawn(move || mux::run(cfg, rx));
     tx.send(Msg::Live(Some(socket_path.clone()))).unwrap();
-    let start = Instant::now();
     let mut sent_keys = 0;
     for v in video {
-        let due = Duration::from_micros(v.pts_us);
-        std::thread::sleep(due.saturating_sub(start.elapsed()));
-        sent_keys += usize::from(v.key);
+        if v.key {
+            sent_keys += 1;
+        }
         let size = if v.key { 1_500_000 } else { 60_000 };
         tx.send(Msg::Video(padded(v, size))).unwrap();
+        if sent_keys == 2 {
+            if seen_keys.load(Ordering::Acquire) >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        } else {
+            std::thread::sleep(Duration::from_millis(8));
+        }
     }
+    assert_eq!(sent_keys, 2);
     drop(tx);
     session.join().unwrap().unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen_keys.load(Ordering::Acquire) < sent_keys && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     UnixDatagram::unbound().unwrap().send_to(b"done", &socket_path).unwrap();
     let (gaps, keys) = reader.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
     assert_eq!((gaps, keys), (0, sent_keys), "live video skipped ahead {gaps} times");
 }
 
@@ -664,6 +574,5 @@ fn fresh_keyframe_replaces_an_overflowed_live_backlog() {
     session.join().unwrap().unwrap();
     UnixDatagram::unbound().unwrap().send_to(b"done", &socket_path).unwrap();
     let (gaps, keys) = reader.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
     assert_eq!((gaps, keys), (1, 2), "fresh keyframe should survive backlog overflow with one gap");
 }

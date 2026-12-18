@@ -87,19 +87,24 @@ fn find() -> Option<u32> {
 
 #[cfg(unix)]
 fn end(pid: u32) -> Result<(), String> {
+    end_within(pid, std::time::Duration::from_secs(3))
+}
+
+#[cfg(unix)]
+fn end_within(pid: u32, wait: std::time::Duration) -> Result<(), String> {
     use std::time::{Duration, Instant};
     let pid = pid as libc::pid_t;
     if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(3) {
+    while start.elapsed() < wait {
         if unsafe { libc::kill(pid, 0) } != 0 {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     }
-    Err("it didn't close within 3 s".into())
+    Err(format!("it didn't close within {} s", wait.as_secs_f32()))
 }
 
 #[cfg(test)]
@@ -126,7 +131,7 @@ mod tests {
             .unwrap();
         let mut ready = String::new();
         BufReader::new(old.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        let result = close_process(Some(old.id()));
+        let result = end_within(old.id(), std::time::Duration::from_millis(100));
         old.kill().unwrap();
         old.wait().unwrap();
         assert_eq!(ready, "ready\n");

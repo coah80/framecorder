@@ -52,7 +52,7 @@ fn finished(kind: Kind, name: &str) -> bool {
 
 /// Stable, URL-safe id for a file. Readable for the names the recorder
 /// makes, hex for anything odd someone copied in.
-pub fn clip_id(kind: Kind, file_name: &str) -> String {
+fn clip_id(kind: Kind, file_name: &str) -> String {
     let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
     let prefix = kind.prefix();
     let safe = !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
@@ -205,7 +205,7 @@ fn probe(path: &Path, kind: Kind, known: Option<&Clip>) -> Option<Clip> {
 
 /// Reads the movie header for the length. Only box headers get read on the
 /// way there, so a multi-GB file with moov at the end costs a few seeks.
-pub fn mp4_duration(path: &Path) -> io::Result<Option<f64>> {
+fn mp4_duration(path: &Path) -> io::Result<Option<f64>> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
     let Some((moov, moov_end)) = find_box(&mut f, 0, len, b"moov")? else { return Ok(None) };
@@ -253,7 +253,7 @@ fn fragment_duration(f: &mut File, moov: u64, moov_end: u64) -> io::Result<Optio
 /// Reads the segment info for the length: Duration, in TimestampScale
 /// nanoseconds. It sits ahead of the video, so this reads a few hundred
 /// bytes. An MKV the recorder never finished has none.
-pub fn mkv_duration(path: &Path) -> io::Result<Option<f64>> {
+fn mkv_duration(path: &Path) -> io::Result<Option<f64>> {
     const EBML: u32 = 0x1A45_DFA3;
     const SEGMENT: u32 = 0x1853_8067;
     const INFO: u32 = 0x1549_A966;
@@ -470,7 +470,28 @@ pub(crate) mod tests {
         std::fs::write(&path, [bx(b"ftyp", b"iso6"), bx(b"moov", &moov)].concat()).unwrap();
         assert_eq!(mp4_duration(&path).unwrap(), Some(1.0));
 
-        // no moov at all, e.g. a broken file
+        let mut mvhd64 = vec![1u8, 0, 0, 0];
+        mvhd64.extend_from_slice(&[0u8; 16]);
+        mvhd64.extend_from_slice(&90_000u32.to_be_bytes());
+        mvhd64.extend_from_slice(&180_000u64.to_be_bytes());
+        let body = bx(b"mvhd", &mvhd64);
+        let mut big_moov = 1u32.to_be_bytes().to_vec();
+        big_moov.extend_from_slice(b"moov");
+        big_moov.extend_from_slice(&((16 + body.len()) as u64).to_be_bytes());
+        big_moov.extend_from_slice(&body);
+        std::fs::write(&path, [bx(b"ftyp", b"isom"), big_moov].concat()).unwrap();
+        assert_eq!(mp4_duration(&path).unwrap(), Some(2.0));
+
+        let mut mvhd64_zero = vec![1u8, 0, 0, 0];
+        mvhd64_zero.extend_from_slice(&[0u8; 16]);
+        mvhd64_zero.extend_from_slice(&90_000u32.to_be_bytes());
+        mvhd64_zero.extend_from_slice(&0u64.to_be_bytes());
+        let mut mehd64 = vec![1u8, 0, 0, 0];
+        mehd64.extend_from_slice(&270_000u64.to_be_bytes());
+        let moov64 = [bx(b"mvhd", &mvhd64_zero), bx(b"mvex", &bx(b"mehd", &mehd64))].concat();
+        std::fs::write(&path, [bx(b"ftyp", b"iso6"), bx(b"moov", &moov64)].concat()).unwrap();
+        assert_eq!(mp4_duration(&path).unwrap(), Some(3.0));
+
         std::fs::write(&path, bx(b"mdat", &[0u8; 16])).unwrap();
         assert_eq!(mp4_duration(&path).unwrap(), None);
     }

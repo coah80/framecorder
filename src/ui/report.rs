@@ -289,7 +289,12 @@ mod tests {
 
     #[test]
     fn a_failed_send_comes_back_as_something_to_try_again() {
-        // A relay that hangs up without answering, so curl gets nothing.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                std::env::remove_var("FRAMECORDER_REPORT_URL");
+            }
+        }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/report", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -297,6 +302,7 @@ mod tests {
                 drop(stream);
             }
         });
+        let _reset = Reset;
         std::env::set_var("FRAMECORDER_REPORT_URL", &url);
         let mut r = Report::new();
         r.diagnostics = Some(json!({}));
@@ -310,9 +316,8 @@ mod tests {
                 break o;
             }
             assert!(std::time::Instant::now() < deadline, "the send never came back");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        std::env::remove_var("FRAMECORDER_REPORT_URL");
         assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
         assert!(matches!(r.phase, Phase::Failed(_)));
         assert!(r.can_send(), "the draft is still there to send again");

@@ -68,6 +68,12 @@ fn older_recording_settings_keep_unknown_capabilities_optional() {
     let recording: Recording = serde_json::from_str(old).unwrap();
     assert_eq!(recording.eye, None);
     assert_eq!(recording.panels, None);
+    for eye in ["left", "right", "both", "future"] {
+        let value = json!({"shape":"wide", "quality":"high", "fps":"auto",
+            "game_audio":true, "mic":true, "clips":true, "clip":30, "eye":eye});
+        let recording: Recording = serde_json::from_value(value).unwrap();
+        assert_eq!(recording.eye.as_deref(), Some(eye));
+    }
 }
 
 struct Quiet;
@@ -162,7 +168,7 @@ impl framecorder_app_lib::core::engine::Listener for UpdateEvents {
     fn synced(&self, _: &framecorder_app_lib::core::store::Entry) {}
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn failed_update_check_retries_the_requested_update_promptly() {
     use framecorder_app_lib::core::{
         engine::{DirSink, Engine},
@@ -170,15 +176,26 @@ async fn failed_update_check_retries_the_requested_update_promptly() {
     };
     use std::sync::Arc;
     let hello = json!({"name":"frame","version":1,"fingerprint":"unused"}).to_string();
-    let (addr, fp, requests, task) = support::server(vec![
-        (200, "application/json", hello.clone()),
-        (204, "application/json", String::new()),
-        (200, "application/json", hello),
-        (200, "text/event-stream", ": keepalive\n\n".into()),
-        (200, "application/json", "[]".into()),
-        (502, "application/json", r#"{"error":"release check failed"}"#.into()),
-        (200, "application/json", r#"{"installed":"0.2.0","latest":null,"available":false,"updating":false}"#.into()),
-    ]);
+    let (saw_tx, saw_rx) = tokio::sync::oneshot::channel();
+    let mut saw_tx = Some(saw_tx);
+    let (addr, fp, requests, task) = support::server_with_hook(
+        vec![
+            (200, "application/json", hello.clone()),
+            (204, "application/json", String::new()),
+            (200, "application/json", hello),
+            (200, "text/event-stream", ": keepalive\n\n".into()),
+            (200, "application/json", "[]".into()),
+            (502, "application/json", r#"{"error":"release check failed"}"#.into()),
+            (200, "application/json", r#"{"installed":"0.2.0","latest":null,"available":false,"updating":false}"#.into()),
+        ],
+        move |line| {
+            if line.starts_with("GET /update ") {
+                if let Some(tx) = saw_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        },
+    );
     let dir = tempfile::tempdir().unwrap();
     Hosts::load(dir.path())
         .upsert(Host {
@@ -201,6 +218,11 @@ async fn failed_update_check_retries_the_requested_update_promptly() {
     );
     engine.start_update(&fp).await.unwrap();
     engine.start_all();
+    saw_rx.await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    tokio::time::resume();
     let result = tokio::time::timeout(std::time::Duration::from_secs(6), rx.recv()).await;
     engine.stop().await;
     if result.is_err() {

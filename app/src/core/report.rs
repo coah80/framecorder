@@ -128,7 +128,7 @@ fn truncate_end(text: &mut String, limit: usize) {
 #[path = "../../../src/report_shared.rs"]
 mod shared;
 
-pub fn redact(text: &str) -> String {
+fn redact(text: &str) -> String {
     static PATTERNS: OnceLock<(Regex, Regex, Regex)> = OnceLock::new();
     let (secret, home, mac) = PATTERNS.get_or_init(|| (
         Regex::new(r"(?i)token|bearer|password|pairing.?code|certificate|private.?key|serial|LHR-[A-Z0-9]+|-----BEGIN|\b[0-9]{6}\b|\b[a-f0-9]{32,}\b|^[A-Za-z0-9+/=]{64,}$").expect("secret pattern"),
@@ -462,6 +462,21 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap_err().0, "please wait before sending another report");
             }
+        }
+    }
+
+    #[test]
+    fn private_data_is_removed_exactly() {
+        for (input, expected) in [
+            ("/home/someone/test", "~/test"),
+            (r"C:\Users\someone\test", r"~\test"),
+            ("/Users/someone/test", "~/test"),
+            ("aa:bb:cc:dd:ee:ff", "<mac>"),
+            ("token=secret-value", "<redacted>"),
+            ("pairing code 123456", "<redacted>"),
+            ("serial LHR-1234", "<redacted>"),
+        ] {
+            assert_eq!(redact(input), expected, "{input}");
         }
     }
 }

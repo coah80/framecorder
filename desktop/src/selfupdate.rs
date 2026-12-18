@@ -71,7 +71,7 @@ fn asset_name() -> Option<&'static str> {
     }
 }
 
-pub fn newer(latest: &str, current: &str) -> bool {
+fn newer(latest: &str, current: &str) -> bool {
     !signed::at_least(current, latest)
 }
 
@@ -298,7 +298,7 @@ pub fn apply_and_restart(dmg: &PathBuf) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{newer, offer, ours, Channel};
+    use super::{offer, ours, Channel};
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     #[test]
@@ -335,13 +335,7 @@ mod tests {
         assert!(!offer(Channel::Nightly, current, next));
         assert!(offer(Channel::Release, "0.2.0", current));
         assert!(!offer(Channel::Release, "0.2.0", "0.2.1"));
-    }
-
-    #[test]
-    fn versions() {
-        assert!(newer("v0.2.0", "0.1.1"));
-        assert!(newer("0.1.10", "0.1.9"));
-        assert!(!newer("v0.1.1", "0.1.1"));
-        assert!(!newer("v0.1.0", "0.1.1"));
+        assert!(offer(Channel::Release, "v0.2.2", "0.2.1"));
+        assert!(!offer(Channel::Release, "v0.2.1", "0.2.1"));
     }
 }

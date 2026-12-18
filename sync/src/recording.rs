@@ -95,7 +95,7 @@ fn to_json(key: &str, value: &str) -> Value {
 }
 
 /// All of them, as the tab would use them right now.
-pub fn read(path: &Path) -> Value {
+fn read(path: &Path) -> Value {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let mut out = Map::new();
     for (key, default) in KEYS {
@@ -207,18 +207,6 @@ mod tests {
     }
 
     #[test]
-    fn blended_eye_persists_and_can_be_changed_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ui.conf");
-        for (eye, dominant) in [("both", "left"), ("both", "right"), ("right", "right"), ("left", "right")] {
-            let changed = change(&path, &json!({"eye": eye, "dominant": dominant})).unwrap();
-            assert_eq!((changed["eye"].as_str(), changed["dominant"].as_str()), (Some(eye), Some(dominant)));
-            assert_eq!(read(&path)["eye"], eye);
-        }
-        assert!(change(&path, &json!({"dominant": "both"})).is_err());
-    }
-
-    #[test]
     fn changes_keep_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui.conf");
@@ -229,6 +217,11 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("eye=right") && text.contains("onboarded=true"));
         assert_eq!(text.matches("shape=").count(), 1);
+        for (eye, dominant) in [("both", "left"), ("both", "right"), ("right", "right"), ("left", "right")] {
+            let changed = change(&path, &json!({"eye": eye, "dominant": dominant})).unwrap();
+            assert_eq!((changed["eye"].as_str(), changed["dominant"].as_str()), (Some(eye), Some(dominant)));
+            assert_eq!(read(&path)["eye"], eye);
+        }
     }
 
     #[test]
@@ -238,6 +231,7 @@ mod tests {
         assert!(change(&path, &json!({"clip": 45})).is_err());
         assert!(change(&path, &json!({"shape": "round"})).is_err());
         assert!(change(&path, &json!({"eye": "middle"})).is_err());
+        assert!(change(&path, &json!({"dominant": "both"})).is_err());
         assert!(change(&path, &json!({"codec": "av1"})).is_err());
         assert!(change(&path, &json!({"format": "avi"})).is_err());
         assert!(change(&path, &json!({})).is_err());

@@ -59,7 +59,7 @@ fun incoming(id: String) = when (id.firstOrNull()) {
     else -> "a clip"
 }
 
-fun what(clips: List<Clip>): String {
+internal fun what(clips: List<Clip>): String {
     val n = clips.size
     val word = when {
         clips.isEmpty() -> "file"

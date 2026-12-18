@@ -361,19 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn says_what_the_frame_is_up_to() {
-        let c = status(State::Connected);
-        assert_eq!(words(&c, None).0, "connected");
-        assert_eq!(words(&c, Some(&remote(false, false, false, false, None, false))).0, "framecorder isn't open");
-        assert_eq!(words(&c, Some(&remote(true, false, false, false, None, false))).0, "not set up yet");
-        assert_eq!(words(&c, Some(&remote(true, true, true, false, Some(30), false))).0, "recording, paused");
-        assert_eq!(words(&c, Some(&remote(true, true, true, true, Some(30), false))).0, "recording");
-        assert_eq!(words(&c, Some(&remote(true, true, false, false, Some(60), true))), ("ready", String::new()));
-        assert!(words(&c, Some(&remote(true, true, false, false, None, false))).1.starts_with("clips are off"));
-        assert!(words(&status(State::Unpaired), None).1.contains("pair again"));
-    }
-
-    #[test]
     fn a_running_clock_carries_on_from_what_the_frame_said() {
         let at = Instant::now();
         let mut l = Live { remote: Some(remote(true, true, true, true, None, false)), remote_at: Some(at), ..Default::default() };

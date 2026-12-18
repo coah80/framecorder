@@ -220,7 +220,7 @@ impl Devices {
         });
     }
 
-    pub fn refresh_clients(&self) {
+    fn refresh_clients(&self) {
         self.change_clients(|_| {});
     }
 
@@ -315,7 +315,7 @@ impl Pairing {
         self.pair_at(code, device_name, devices, now_unix(), Instant::now())
     }
 
-    pub fn pair_at(
+    fn pair_at(
         &self,
         code: &str,
         device_name: &str,

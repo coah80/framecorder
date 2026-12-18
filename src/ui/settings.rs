@@ -575,6 +575,29 @@ mod tests {
         let mixed = Settings { split_audio: false, ..Settings::default() };
         assert_eq!(mixed.recorder_args(true).join(" "), "--view eye --aspect 16:9 --eye left --bitrate 40 --mic");
         assert_eq!(Settings::parse(&mixed.text()), mixed);
+
+        let both_eyes = Settings { shape: Shape::BothEyes, mic: true, game_audio: false, ..Settings::default() };
+        assert_eq!(both_eyes.recorder_args(true).join(" "), "--view raw --bitrate 40 --no-audio --mic");
+
+        let mkv = Settings { format: Format::Mkv, remux: true, onboarded: true, ..Settings::default() };
+        assert_eq!(Settings::parse(&mkv.text()), mkv);
+        assert!(mkv.recorder_args(true).contains(&"--remux".to_string()));
+        let mp4 = Settings { format: Format::Mp4, ..mkv };
+        assert!(!mp4.recorder_args(true).contains(&"--remux".to_string()));
+
+        let h264 = Settings { codec: Codec::H264, onboarded: true, ..Settings::default() };
+        assert_eq!(Settings::parse(&h264.text()), h264);
+        assert!(h264.recorder_args(true).join(" ").contains("--codec h264"));
+        assert!(h264.recorder_args(false).join(" ").contains("--codec h264"));
+
+        for (shape, dominant) in [(Shape::Wide, Dominant::Right), (Shape::Square, Dominant::Left), (Shape::Tall, Dominant::Left)] {
+            let settings = Settings { eye: Eye::Both, dominant, shape, ..Settings::default() };
+            assert_eq!(Settings::parse(&settings.text()), Settings { onboarded: false, ..settings.clone() });
+            let args = settings.recorder_args(true).join(" ");
+            assert!(args.contains("--eye both"));
+            assert_eq!(args.contains("--dominant left"), dominant == Dominant::Left);
+            assert_eq!(settings.recorder_args(false).join(" "), "--view eye --aspect 16:9 --source headset --bitrate 40 --mic --mic-track");
+        }
     }
 
     #[test]
@@ -584,7 +607,7 @@ mod tests {
         assert_eq!(extras, ["panels: --view raw --width 3840 --height 1920 --soft --no-supersample --bitrate 120"]);
         let tall = Settings { shape: Shape::Tall, eye: Eye::Both, quality: Quality::Max, fps: FrameRate::Sixty, codec: Codec::H264, game_audio: false, ..s.clone() };
         let extras: Vec<String> = tall.promo_extras(true).iter().map(|(name, args)| format!("{name}: {}", args.join(" "))).collect();
-        assert_eq!(extras, [format!("panels: --view raw --width 3840 --height 1920 --soft --no-supersample --bitrate {} --fps 60 --codec h264 --no-audio", (Quality::Max.mbps() * 3).min(240))]);
+        assert_eq!(extras, ["panels: --view raw --width 3840 --height 1920 --soft --no-supersample --bitrate 240 --fps 60 --codec h264 --no-audio"]);
         assert!(s.promo_extras(false).is_empty());
         assert!(Settings::default().promo_extras(true).is_empty());
         assert_eq!(promo_file(Path::new("/v/2026-11-14_10-00-00-2.mp4"), "panels"), PathBuf::from("/v/2026-11-14_10-00-00-2-panels.mp4"));
@@ -597,18 +620,6 @@ mod tests {
         let said: Vec<String> = s.for_stats(false).iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(said.join(" "), "shape=both eye=both resolution=1080p quality=high fps=60 codec=hevc format=mkv record_tab=on clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
         assert_eq!(Settings::parse(&s.text()), s);
-    }
-
-    #[test]
-    fn args_without_the_panel() {
-        let s = Settings { shape: Shape::Tall, ..Settings::default() };
-        assert_eq!(s.recorder_args(false).join(" "), "--view eye --aspect 16:9 --source headset --bitrate 40 --mic --mic-track");
-    }
-
-    #[test]
-    fn args_for_both_eyes_with_mic() {
-        let s = Settings { shape: Shape::BothEyes, mic: true, game_audio: false, ..Settings::default() };
-        assert_eq!(s.recorder_args(true).join(" "), "--view raw --bitrate 40 --no-audio --mic");
     }
 
     #[test]
@@ -655,40 +666,24 @@ mod tests {
     }
 
     #[test]
-    fn remux_only_reaches_the_recorder_for_mkv() {
-        let mkv = Settings { format: Format::Mkv, remux: true, onboarded: true, ..Settings::default() };
-        assert_eq!(Settings::parse(&mkv.text()), mkv);
-        assert!(mkv.recorder_args(true).contains(&"--remux".to_string()));
-        let mp4 = Settings { format: Format::Mp4, ..mkv };
-        assert!(!mp4.recorder_args(true).contains(&"--remux".to_string()));
-    }
-
-    #[test]
-    fn h264_round_trips_and_reaches_the_recorder() {
-        let s = Settings { codec: Codec::H264, onboarded: true, ..Settings::default() };
-        assert_eq!(Settings::parse(&s.text()), s);
-        assert!(s.recorder_args(true).join(" ").contains("--codec h264"));
-        assert!(s.recorder_args(false).join(" ").contains("--codec h264"));
-    }
-
-    #[test]
-    fn blended_eye_round_trips_and_falls_back_without_panels() {
-        for (shape, dominant) in [(Shape::Wide, Dominant::Right), (Shape::Square, Dominant::Left), (Shape::Tall, Dominant::Left)] {
-            let settings = Settings { eye: Eye::Both, dominant, shape, ..Settings::default() };
-            assert_eq!(Settings::parse(&settings.text()), Settings { onboarded: false, ..settings.clone() });
-            let args = settings.recorder_args(true).join(" ");
-            assert!(args.contains("--eye both"));
-            assert_eq!(args.contains("--dominant left"), dominant == Dominant::Left);
-            assert_eq!(settings.recorder_args(false).join(" "), "--view eye --aspect 16:9 --source headset --bitrate 40 --mic --mic-track");
-        }
-    }
-
-    #[test]
     fn clip_length_round_trips() {
+        struct Restore {
+            previous: Option<std::ffi::OsString>,
+            dir: PathBuf,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(previous) = &self.previous {
+                    std::env::set_var("XDG_CONFIG_HOME", previous);
+                } else {
+                    std::env::remove_var("XDG_CONFIG_HOME");
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
         let dir = std::env::temp_dir().join(format!("framecorder-settings-{}", std::process::id()));
-        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        let _restore = Restore { previous: std::env::var_os("XDG_CONFIG_HOME"), dir: dir.clone() };
         std::env::set_var("XDG_CONFIG_HOME", &dir);
-        // Nothing saved yet: a new user, who gets the setup.
         assert!(!Settings::load().onboarded);
         let s = Settings { clip_secs: 60, ..Settings::default() };
         s.save();
@@ -696,24 +691,18 @@ mod tests {
         Settings { clips: false, ..s.clone() }.save();
         let off = Settings::load();
         assert_eq!(off.clipping(), None);
-        // The length sticks around for when they're turned back on.
         assert_eq!(off.clip_secs, 60);
         std::fs::write(dir.join("framecorder/ui.conf"), "clip=off\n").unwrap();
         assert_eq!(Settings::load().clipping(), None);
         let initial = Settings { onboarded: true, ..s };
         initial.save();
         let mut app = super::super::App::new(initial.clone(), false, false);
+        app.settings_checked = std::time::Instant::now() - super::super::SETTINGS_EVERY;
         let changed = Settings { mic: false, quality: Quality::Standard, ..initial };
         changed.save();
         assert!(app.prepare_recording().is_ok());
         assert_eq!(app.settings, changed);
         assert!(app.settings_checked.elapsed() < super::super::SETTINGS_EVERY);
-        if let Some(previous) = previous {
-            std::env::set_var("XDG_CONFIG_HOME", previous);
-        } else {
-            std::env::remove_var("XDG_CONFIG_HOME");
-        }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

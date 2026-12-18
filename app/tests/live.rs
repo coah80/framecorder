@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,9 +11,33 @@ use tokio::sync::{mpsc, watch};
 
 const TS: usize = 188;
 
+fn ts_packet(pid: u16, start: bool, random_access: bool, payload: &[u8]) -> Vec<u8> {
+    let mut p = vec![0x47, u8::from(start) << 6 | (pid >> 8) as u8, pid as u8, 0x30, 1, if random_access { 0x40 } else { 0 }];
+    p.extend_from_slice(payload);
+    p.resize(TS, 0xff);
+    p
+}
+
+fn ts_table(pid: u16, id: u8, body: &[u8]) -> Vec<u8> {
+    let length = (5 + body.len() + 4) as u8;
+    let mut section = vec![0, id, 0xb0, length, 0, 1, 0xc1, 0, 0];
+    section.extend_from_slice(body);
+    section.extend_from_slice(&[0; 4]);
+    ts_packet(pid, true, false, &section)
+}
+
+fn ts_fixture() -> Vec<u8> {
+    let pat = ts_table(0, 0x00, &[0, 1, 0xf0, 0x00]);
+    let pmt = ts_table(0x1000, 0x02, &[0xe1, 0x00, 0xf0, 0x00, 0x24, 0xe1, 0x00, 0xf0, 0x00, 0x0f, 0xe1, 0x01, 0xf0, 0x00]);
+    let key = ts_packet(0x100, true, true, &[0, 0, 1, 0xe0]);
+    let frame = ts_packet(0x100, true, false, &[0, 0, 1, 0xe0]);
+    [pat, pmt, key, frame].concat()
+}
+
 struct Headset {
     addr: String,
     fp: String,
+    hits: Arc<AtomicUsize>,
     feeds: mpsc::Receiver<mpsc::Sender<Vec<u8>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -41,6 +66,8 @@ async fn headset(status: u16) -> Headset {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let (feeds_tx, feeds) = mpsc::channel(4);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
     let task = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await.unwrap();
@@ -49,6 +76,7 @@ async fn headset(status: u16) -> Headset {
                 Err(_) => continue,
             };
             let request = header(&mut tls).await;
+            seen.fetch_add(1, Ordering::SeqCst);
             assert!(request.starts_with("GET /live HTTP/1.1\r\n"));
             assert!(request
                 .to_ascii_lowercase()
@@ -90,6 +118,7 @@ async fn headset(status: u16) -> Headset {
     Headset {
         addr,
         fp,
+        hits,
         feeds,
         task,
     }
@@ -147,38 +176,7 @@ async fn until(
 #[tokio::test]
 async fn shares_real_transport_stream_drops_slow_players_and_keeps_players_through_reconnects() {
     tokio::time::timeout(Duration::from_secs(40), async {
-        let fixture = tempfile::tempdir().unwrap();
-        let path = fixture.path().join("stream.ts");
-        let generated = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=size=64x64:rate=10",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:sample_rate=48000",
-                "-t",
-                "0.3",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "1",
-                "-preset",
-                "ultrafast",
-                "-c:a",
-                "aac",
-                "-f",
-                "mpegts",
-            ])
-            .arg(&path)
-            .status()
-            .expect("ffmpeg generates the MPEG-TS fixture");
-        assert!(generated.success());
-        let fixture = std::fs::read(path).unwrap();
+        let fixture = ts_fixture();
         assert_eq!(fixture[0], 0x47);
         assert_eq!(fixture.len() % 188, 0);
         let mut headset = headset(200).await;
@@ -277,5 +275,6 @@ async fn old_headsets_explain_the_update_and_bad_pins_never_send_a_token() {
         .error
         .unwrap()
         .contains("isn't the frame you paired with"));
+    assert_eq!(headset.hits.load(Ordering::SeqCst), 1);
     relay.stop().await;
 }

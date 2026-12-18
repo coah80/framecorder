@@ -128,6 +128,7 @@ mod tests {
         let p = paths(dir.path());
         assert_eq!(status(&p)["available"], json!(false));
         assert_eq!(Remote::default().send(&p, "record", "pixel").unwrap_err().0, 503);
+        assert_eq!(Remote::default().send(&p, "explode", "pixel").unwrap_err().0, 400);
     }
 
     #[test]
@@ -152,12 +153,6 @@ mod tests {
         let err = Remote::default().send(&p, "clip", "pixel").unwrap_err();
         t.join().unwrap();
         assert_eq!(err, (409, "clips are off on the headset".to_string()));
-    }
-
-    #[test]
-    fn only_known_commands() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Remote::default().send(&paths(dir.path()), "explode", "pixel").unwrap_err().0, 400);
     }
 
     #[test]

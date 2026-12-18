@@ -1501,28 +1501,17 @@ mod tests {
         });
         assert!(sink.finish(&dir.path().join("missing.part"), &host, &clip).is_err());
         assert_eq!(std::fs::read_dir(sink.dir(&clip)).unwrap().count(), 32);
-    }
 
-    #[test]
-    fn dir_sink_never_overwrites() {
-        let dir = tempfile::tempdir().unwrap();
-        let sink = DirSink::new(dir.path().to_path_buf());
-        let host = Host {
-            fingerprint: "ab".repeat(32),
-            name: "f".into(),
-            addr: "x".into(),
-            token: "t".into(),
-            device_id: "d".into(),
-            paired_at: 0,
-        };
-        let clip = RemoteClip { id: "c-a".into(), kind: "clip".into(), name: "a.mp4".into(), size: 1, duration_s: None, created: 0 };
+        let single_dir = tempfile::tempdir().unwrap();
+        let single_sink = DirSink::new(single_dir.path().to_path_buf());
+        let single_clip = RemoteClip { id: "c-a".into(), kind: "clip".into(), name: "a.mp4".into(), size: 1, duration_s: None, created: 0 };
         let mut places = Vec::new();
         for _ in 0..2 {
-            let part = sink.staging(&host, &clip);
-            assert!(part.starts_with(dir.path().join("clips")));
+            let part = single_sink.staging(&host, &single_clip);
+            assert!(part.starts_with(single_dir.path().join("clips")));
             std::fs::create_dir_all(part.parent().unwrap()).unwrap();
             std::fs::write(&part, b"x").unwrap();
-            places.push(sink.finish(&part, &host, &clip).unwrap());
+            places.push(single_sink.finish(&part, &host, &single_clip).unwrap());
         }
         assert!(places[0].ends_with("a.mp4"));
         assert!(places[1].ends_with("a (2).mp4"));
@@ -1643,5 +1632,14 @@ mod tests {
         let shots = prepare_subdir(&path, "screenshots", true).unwrap();
         assert_eq!(shots, path.join("screenshots"));
         assert!(shots.is_dir());
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = dir.path().join("readonly");
+            std::fs::create_dir_all(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert_eq!(DirSink::check_folders(&ro, false, None, true).0.unwrap_err(), "permission denied");
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }
