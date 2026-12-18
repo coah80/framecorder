@@ -64,7 +64,7 @@ windows-sys = { version = "0.61", features = [
 winresource = "0.1"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 4
+opt-level = 2
+lto = "off"
+codegen-units = 16
 strip = true

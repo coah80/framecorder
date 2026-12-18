@@ -19,8 +19,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            file: framecorder-desktop-macos.dmg
           - os: windows-latest
             file: framecorder-setup.exe
           - os: ubuntu-22.04
@@ -40,10 +38,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: stable
-          targets: ${{ startsWith(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: desktop
+          shared-key: desktop
+          cache-bin: false
 
       - name: linux build deps
         if: startsWith(matrix.os, 'ubuntu')
@@ -59,12 +58,6 @@ jobs:
       - name: ffmpeg for the app (linux)
         if: startsWith(matrix.os, 'ubuntu') && steps.ffcache.outputs.cache-hit != 'true'
         run: ./ffmpeg.sh ../ffmpeg-bin
-      - name: ffmpeg for the app (macos)
-        if: startsWith(matrix.os, 'macos') && steps.ffcache.outputs.cache-hit != 'true'
-        run: |
-          brew install nasm
-          ./ffmpeg.sh ../ffmpeg-bin/arm64
-          ./ffmpeg.sh ../ffmpeg-bin/x86_64 x86_64
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
         if: startsWith(matrix.os, 'windows') && steps.ffcache.outputs.cache-hit != 'true'
         with:
@@ -109,26 +102,122 @@ jobs:
           & $iscc /Q "/DVersion=$version" "/DExe=$PWD\target\release\framecorder-desktop.exe" "/DFfmpeg=$PWD\..\ffmpeg-bin\ffmpeg.exe" "/DOutDir=$PWD\.." windows\installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: build (macos)
-        if: startsWith(matrix.os, 'macos')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+
+  macos-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: macos-latest
+    env:
+      FRAMECORDER_NIGHTLY: ${{ inputs.nightly_id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+          targets: ${{ matrix.arch == 'x86_64' && 'x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: desktop
+          shared-key: desktop-macos-${{ matrix.arch }}
+          cache-bin: false
+      - id: ffcache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ffmpeg-bin
+          key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('desktop/ffmpeg.sh', 'packaging/ffmpeg.sh') }}
+      - name: ffmpeg for the app (arm64)
+        if: matrix.arch == 'arm64' && steps.ffcache.outputs.cache-hit != 'true'
+        run: ./ffmpeg.sh ../ffmpeg-bin
+      - name: ffmpeg for the app (x86_64)
+        if: matrix.arch == 'x86_64' && steps.ffcache.outputs.cache-hit != 'true'
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install nasm
+          ./ffmpeg.sh ../ffmpeg-bin x86_64
+      - name: build
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+          mkdir -p ../macos-slice
+          cp "target/${{ matrix.target }}/release/framecorder-desktop" ../macos-slice/framecorder-desktop
+          cp ../ffmpeg-bin/ffmpeg ../macos-slice/ffmpeg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-slice-${{ matrix.arch }}
+          path: macos-slice
+          retention-days: 1
+          if-no-files-found: error
+
+  macos-dmg:
+    needs: [macos-build]
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: macos-slice-arm64
+          path: macos-slice/arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: macos-slice-x86_64
+          path: macos-slice/x86_64
+      - id: py
+        run: echo "ver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: dmgbuild-venv
+          key: dmgbuild-1.6.7-macos-py${{ steps.py.outputs.ver }}
+      - name: package
+        run: |
+          if ! test -x ../dmgbuild-venv/bin/dmgbuild || ! ../dmgbuild-venv/bin/python -c 'import dmgbuild' 2>/dev/null; then
+            rm -rf ../dmgbuild-venv
+            python3 -m venv ../dmgbuild-venv
+            ../dmgbuild-venv/bin/pip install --quiet dmgbuild==1.6.7
+          fi
           app=dmg/framecorder.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           lipo -create -output "$app/Contents/MacOS/framecorder-desktop" \
-            target/aarch64-apple-darwin/release/framecorder-desktop target/x86_64-apple-darwin/release/framecorder-desktop
-          lipo -create -output "$app/Contents/MacOS/ffmpeg" ../ffmpeg-bin/arm64/ffmpeg ../ffmpeg-bin/x86_64/ffmpeg
+            ../macos-slice/arm64/framecorder-desktop ../macos-slice/x86_64/framecorder-desktop
+          lipo -create -output "$app/Contents/MacOS/ffmpeg" \
+            ../macos-slice/arm64/ffmpeg ../macos-slice/x86_64/ffmpeg
+          chmod +x "$app/Contents/MacOS/framecorder-desktop" "$app/Contents/MacOS/ffmpeg"
+          for bin in "$app/Contents/MacOS/framecorder-desktop" "$app/Contents/MacOS/ffmpeg"; do
+            archs=$(lipo -archs "$bin")
+            printf '%s\n' "$archs" | grep -qw arm64
+            printf '%s\n' "$archs" | grep -qw x86_64
+          done
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           sed "s/VERSION/$version/g" macos/Info.plist > "$app/Contents/Info.plist"
           cp ../assets/icons/icon.icns "$app/Contents/Resources/icon.icns"
           codesign --force --deep --sign - "$app"
           tiffutil -cathidpicheck macos/dmg-background.png macos/dmg-background@2x.png -out dmg-background.tiff
-          pipx run --spec dmgbuild==1.6.7 dmgbuild -s macos/dmg.py -D app="$app" -D background=dmg-background.tiff \
-            -D icon=../assets/icons/icon.icns framecorder "../${{ matrix.file }}"
-
+          ../dmgbuild-venv/bin/dmgbuild -s macos/dmg.py -D app="$app" -D background=dmg-background.tiff \
+            -D icon=../assets/icons/icon.icns framecorder ../framecorder-desktop-macos.dmg
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ matrix.file }}
-          path: ${{ matrix.file }}
+          name: framecorder-desktop-macos.dmg
+          path: framecorder-desktop-macos.dmg
           if-no-files-found: error
