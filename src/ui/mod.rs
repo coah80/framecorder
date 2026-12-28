@@ -387,7 +387,12 @@ fn sample_drives() -> Vec<crate::folder::Drive> {
 
 /// The Frame's mic, and a USB one for the previews that need two.
 pub(crate) fn sample_mics(state: &str) -> Vec<crate::mics::Mic> {
-    let mic = |name: &str, label: &str, default| crate::mics::Mic { name: name.into(), label: label.into(), default };
+    let mic = |name: &str, label: &str, default| crate::mics::Mic {
+        name: name.into(),
+        label: label.into(),
+        default,
+        capture_sink: false,
+    };
     let frame = mic("alsa_loopback_device.alsa_input.platform-sound.HiFi__Mic__source", "Frame", true);
     match state {
         "audio-mics" => vec![frame, mic("alsa_input.usb-Blue_Yeti-00.analog-stereo", "Yeti Stereo Microphone", false)],

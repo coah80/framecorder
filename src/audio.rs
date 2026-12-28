@@ -149,9 +149,9 @@ fn capture(
     let recording_mic = sources.contains(&Source::Mic);
     let initial_mic = recording_mic.then(|| framecorder::mics::target(mic, &framecorder::mics::list())).flatten();
     if let Some(picked) = mic {
-        if initial_mic.as_deref() != Some(picked) {
+        if initial_mic.as_ref().map(|t| t.name.as_str()) != Some(picked) {
             match &initial_mic {
-                Some(fallback) => log::warn!("audio: picked mic {picked} isn't available, using {fallback}"),
+                Some(fallback) => log::warn!("audio: picked mic {picked} isn't available, using {}", fallback.name),
                 None => log::warn!("audio: picked mic {picked} isn't available, waiting for a mic"),
             }
         }
@@ -160,7 +160,7 @@ fn capture(
     let linked = Rc::new(RefCell::new(initial_mic.clone()));
     let linked_gone = Rc::new(Cell::new(false));
     let mic_failed = Rc::new(Cell::new(false));
-    let next_mic: Rc<RefCell<Option<Option<String>>>> = Rc::new(RefCell::new(None));
+    let next_mic: Rc<RefCell<Option<Option<framecorder::mics::Target>>>> = Rc::new(RefCell::new(None));
     let _watch = if recording_mic {
         match watch_mics(mainloop, &core, mic, linked.clone(), linked_gone.clone(), next_mic.clone()) {
             Ok(w) => Some(w),
@@ -182,10 +182,10 @@ fn capture(
     };
 
     let mut mic_stream = if recording_mic {
-        match initial_mic.as_deref() {
+        match initial_mic.as_ref() {
             Some(target) => {
                 let s = open_stream(&core, Source::Mic, Some(target), tx.clone(), mainloop.clone(), mic_failed.clone())?;
-                log::info!("audio: capturing Mic from {target}");
+                log::info!("audio: capturing Mic from {}", target.name);
                 Some(s)
             }
             None => {
@@ -218,11 +218,11 @@ fn capture(
             break;
         };
         mic_stream = None;
-        if let Some(ref name) = target {
-            match open_stream(&core, Source::Mic, Some(name), tx.clone(), mainloop.clone(), mic_failed.clone()) {
+        if let Some(ref target) = target {
+            match open_stream(&core, Source::Mic, Some(target), tx.clone(), mainloop.clone(), mic_failed.clone()) {
                 Ok(s) => {
                     mic_stream = Some(s);
-                    log::info!("audio: capturing Mic from {name}");
+                    log::info!("audio: capturing Mic from {}", target.name);
                 }
                 Err(e) => {
                     log::warn!("audio: couldn't open Mic stream ({e:#}), connecting again");
@@ -248,7 +248,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 type MetadataEntry = (u32, pw::metadata::MetadataListener, pw::metadata::Metadata);
 
 struct MicWatch<'l> {
-    _found: pw::channel::AttachedReceiver<'l, (u64, Option<String>)>,
+    _found: pw::channel::AttachedReceiver<'l, (u64, Option<framecorder::mics::Target>)>,
     _listener: pw::registry::Listener,
     _metadata: std::rc::Rc<std::cell::RefCell<Vec<MetadataEntry>>>,
     _registry: pw::registry::RegistryRc,
@@ -258,9 +258,9 @@ fn watch_mics<'l>(
     mainloop: &'l pw::main_loop::MainLoopRc,
     core: &pw::core::CoreRc,
     picked: Option<&str>,
-    linked: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    linked: std::rc::Rc<std::cell::RefCell<Option<framecorder::mics::Target>>>,
     linked_gone: std::rc::Rc<std::cell::Cell<bool>>,
-    next_mic: std::rc::Rc<std::cell::RefCell<Option<Option<String>>>>,
+    next_mic: std::rc::Rc<std::cell::RefCell<Option<Option<framecorder::mics::Target>>>>,
 ) -> Result<MicWatch<'l>> {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -268,7 +268,7 @@ fn watch_mics<'l>(
     use std::sync::mpsc::RecvTimeoutError;
 
     let (poke, pokes) = std::sync::mpsc::channel::<u64>();
-    let (found_tx, found_rx) = pw::channel::channel::<(u64, Option<String>)>();
+    let (found_tx, found_rx) = pw::channel::channel::<(u64, Option<framecorder::mics::Target>)>();
     let latest = Rc::new(Cell::new(0u64));
     let picked = picked.map(String::from);
     std::thread::Builder::new().name("audio-mics".into()).spawn(move || {
@@ -294,8 +294,8 @@ fn watch_mics<'l>(
             }
             let changed = target != *linked.borrow() || (target.is_some() && linked_gone.get());
             if changed {
-                match target.as_deref() {
-                    Some(name) => log::info!("audio: mic is now {name}, linking it"),
+                match target.as_ref() {
+                    Some(t) => log::info!("audio: mic is now {}, linking it", t.name),
                     None => log::info!("audio: mic is gone"),
                 }
                 *next_mic.borrow_mut() = Some(target);
@@ -306,21 +306,28 @@ fn watch_mics<'l>(
 
     let registry = core.get_registry_rc().context("watching mics")?;
     let metadata = Rc::new(RefCell::new(Vec::new()));
-    let mics = Rc::new(RefCell::new(HashMap::<u32, String>::new()));
+    let nodes = Rc::new(RefCell::new(HashMap::<u32, (String, bool)>::new()));
     let listener = registry
         .add_listener_local()
         .global({
-            let (registry, metadata, mics, poke, latest) =
-                (registry.downgrade(), metadata.clone(), mics.clone(), poke.clone(), latest.clone());
+            let (registry, metadata, nodes, poke, latest) =
+                (registry.downgrade(), metadata.clone(), nodes.clone(), poke.clone(), latest.clone());
             move |global| {
                 let Some(props) = global.props else { return };
                 match global.type_ {
-                    pw::types::ObjectType::Node if props.get("media.class") == Some("Audio/Source") => {
-                        if let Some(name) = props.get("node.name") {
-                            mics.borrow_mut().insert(global.id, name.to_string());
-                            let seq = latest.get().wrapping_add(1);
-                            latest.set(seq);
-                            let _ = poke.send(seq);
+                    pw::types::ObjectType::Node => {
+                        let class = props.get("media.class");
+                        let is_source = class.is_some_and(framecorder::mics::is_source_class);
+                        let is_sink = class == Some("Audio/Sink");
+                        if is_source || is_sink {
+                            if let Some(name) = props.get("node.name") {
+                                nodes.borrow_mut().insert(global.id, (name.to_string(), is_source));
+                                if is_source {
+                                    let seq = latest.get().wrapping_add(1);
+                                    latest.set(seq);
+                                    let _ = poke.send(seq);
+                                }
+                            }
                         }
                     }
                     pw::types::ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
@@ -348,13 +355,16 @@ fn watch_mics<'l>(
             let metadata = metadata.clone();
             move |id| {
                 metadata.borrow_mut().retain(|(gid, _, _)| *gid != id);
-                if let Some(name) = mics.borrow_mut().remove(&id) {
-                    if linked.borrow().as_deref() == Some(name.as_str()) {
+                if let Some((name, is_source)) = nodes.borrow_mut().remove(&id) {
+                    let was_linked = linked.borrow().as_ref().is_some_and(|t| t.name == name);
+                    if was_linked {
                         linked_gone.set(true);
                     }
-                    let seq = latest.get().wrapping_add(1);
-                    latest.set(seq);
-                    let _ = poke.send(seq);
+                    if is_source || was_linked {
+                        let seq = latest.get().wrapping_add(1);
+                        latest.set(seq);
+                        let _ = poke.send(seq);
+                    }
                 }
             }
         })
@@ -368,7 +378,7 @@ type Stream<'c> = (pw::stream::StreamListener<()>, pw::stream::StreamBox<'c>);
 fn open_stream<'c>(
     core: &'c pw::core::CoreRc,
     source: Source,
-    target: Option<&str>,
+    target: Option<&framecorder::mics::Target>,
     tx: Sender<Msg>,
     mainloop: pw::main_loop::MainLoopRc,
     failed: std::rc::Rc<std::cell::Cell<bool>>,
@@ -389,7 +399,10 @@ fn open_stream<'c>(
         props.insert("node.passive", "true");
     }
     if let Some(target) = target {
-        props.insert("target.object", target.to_string());
+        if target.capture_sink {
+            props.insert("stream.capture.sink", "true");
+        }
+        props.insert("target.object", target.name.clone());
         props.insert("node.dont-fallback", "true");
         props.insert("node.dont-move", "true");
         props.insert("node.dont-reconnect", "true");
