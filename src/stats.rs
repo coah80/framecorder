@@ -234,6 +234,47 @@ fn cpu(pct: f64) -> String {
     bucket(pct, &[1, 5, 15, 40])
 }
 
+fn temp(celsius: f64) -> String {
+    bucket(celsius, &[80, 85, 90, 95, 98, 100, 102])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackoffKind {
+    Throttle,
+    Temp,
+    Power,
+}
+
+impl BackoffKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Throttle => "throttle",
+            Self::Temp => "temp",
+            Self::Power => "power",
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Throttle => 1,
+            Self::Temp => 2,
+            Self::Power => 3,
+        }
+    }
+}
+
+fn merge_backoff(slot: &mut Option<BackoffKind>, kind: BackoffKind) {
+    if slot.is_none_or(|cur| kind.rank() > cur.rank()) {
+        *slot = Some(kind);
+    }
+}
+
+fn add_peak(slot: &mut Option<f64>, celsius: Option<f64>) {
+    if let Some(c) = celsius {
+        *slot = Some(slot.map_or(c, |p| p.max(c)));
+    }
+}
+
 fn add(keys: Vec<String>) {
     if cfg!(test) || keys.is_empty() {
         return;
@@ -308,6 +349,10 @@ pub struct Watch {
     take: Option<Take>,
     stretch: Option<Stretch>,
     looked: Option<Instant>,
+    thermal: Option<crate::thermal::Thermal>,
+    active_backoff: Option<BackoffKind>,
+    recording_backoff: Option<BackoffKind>,
+    peak_temp: Option<f64>,
 }
 
 struct Stretch {
@@ -331,9 +376,32 @@ fn processes(clips: Option<u32>) -> Vec<(&'static str, String)> {
 }
 
 impl Watch {
+    pub fn backoff(&mut self, kind: BackoffKind, celsius: Option<f64>, recording: bool) {
+        merge_backoff(&mut self.active_backoff, kind);
+        if recording {
+            merge_backoff(&mut self.recording_backoff, kind);
+            add_peak(&mut self.peak_temp, celsius);
+        }
+        if kind == BackoffKind::Throttle {
+            if let Some(c) = celsius {
+                add(vec![format!("throttle_temp={}", temp(c))]);
+            }
+        }
+    }
+
+    pub fn cooled(&mut self) {
+        self.active_backoff = None;
+    }
+
+    pub fn recorder_stopped(&mut self) {
+        self.active_backoff = None;
+    }
+
     pub fn report(&mut self, recorder: u32, fps: f64, target: u32, gpu_ms: f64, recording: bool) {
         if !recording {
             self.take = None;
+            self.recording_backoff = None;
+            self.peak_temp = None;
             return;
         }
         let pid = recorder.to_string();
@@ -349,9 +417,16 @@ impl Watch {
         take.gpu_ms.push(gpu_ms);
         take.most_mb = take.most_mb.max(proc::rss(&take.pid).unwrap_or(0.0));
         take.least_free = take.least_free.min(proc::available().unwrap_or(f64::MAX));
+        let hottest = self.thermal.get_or_insert_with(crate::thermal::Thermal::system).hottest();
+        add_peak(&mut self.peak_temp, hottest);
+        if let Some(active) = self.active_backoff {
+            merge_backoff(&mut self.recording_backoff, active);
+        }
     }
 
     pub fn saved(&mut self) {
+        let recording_backoff = self.recording_backoff.take();
+        let peak_temp = self.peak_temp.take();
         let Some(t) = self.take.take() else { return };
         if t.fps.is_empty() {
             return;
@@ -359,20 +434,14 @@ impl Watch {
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
         let secs = t.cpu_from.0.elapsed().as_secs_f64().max(1.0);
         let used = proc::cpu(&t.pid).map_or(0.0, |c| c.saturating_sub(t.cpu_from.1).as_secs_f64());
-        let mut keys = vec![
-            format!("rec_fps={}", bucket(mean(&t.fps), &[50, 80, 95])),
-            format!("rec_gpu_ms={}", bucket(mean(&t.gpu_ms), &[3, 5, 8, 12])),
-            format!("rec_cpu={}", cpu(100.0 * used / secs)),
-            format!("rec_mb={}", mb(t.most_mb)),
-        ];
-        if t.least_free < f64::MAX {
-            keys.push(format!("rec_free_mb={}", bucket(t.least_free, &[500, 1000, 2000, 4000])));
-        }
-        add(keys);
+        let mut keys = recording_keys(mean(&t.fps), mean(&t.gpu_ms), 100.0 * used / secs, t.most_mb, (t.least_free < f64::MAX).then_some(t.least_free), recording_backoff, peak_temp);
+        add(std::mem::take(&mut keys));
     }
 
     pub fn forget(&mut self) {
         self.take = None;
+        self.recording_backoff = None;
+        self.peak_temp = None;
     }
 
     pub fn tick(&mut self, clips: Option<u32>, recording: bool, game: impl FnOnce() -> bool) {
@@ -395,6 +464,31 @@ impl Watch {
         add(readings(stretch, clips));
         self.stretch = Some(Stretch::new(game, clips));
     }
+}
+
+fn recording_keys(
+    fps_pct: f64,
+    gpu_ms: f64,
+    cpu_pct: f64,
+    most_mb: f64,
+    least_free: Option<f64>,
+    backoff: Option<BackoffKind>,
+    peak_temp: Option<f64>,
+) -> Vec<String> {
+    let mut keys = vec![
+        format!("rec_fps={}", bucket(fps_pct, &[50, 80, 95])),
+        format!("rec_gpu_ms={}", bucket(gpu_ms, &[3, 5, 8, 12])),
+        format!("rec_cpu={}", cpu(cpu_pct)),
+        format!("rec_mb={}", mb(most_mb)),
+        format!("rec_backoff={}", backoff.map_or("none", BackoffKind::as_str)),
+    ];
+    if let Some(free) = least_free {
+        keys.push(format!("rec_free_mb={}", bucket(free, &[500, 1000, 2000, 4000])));
+    }
+    if let Some(c) = peak_temp {
+        keys.push(format!("rec_temp={}", temp(c)));
+    }
+    keys
 }
 
 fn readings(stretch: &Stretch, clips: Option<u32>) -> Vec<String> {
@@ -440,6 +534,28 @@ mod tests {
         assert_eq!([mb(3.0), mb(25.0), mb(99.9), mb(799.0), mb(800.0)], ["<25", "25-50", "50-100", "400-800", "800+"]);
         assert_eq!([cpu(0.4), cpu(12.0), cpu(400.0)], ["<1", "5-15", "40+"]);
         assert_eq!([up(60.0), up(3600.0), up(7.0 * 3600.0), up(30.0 * 3600.0)], ["<1h", "1-6h", "6-24h", "1d+"]);
+        assert_eq!(
+            [temp(79.9), temp(80.0), temp(85.0), temp(90.0), temp(95.0), temp(98.0), temp(100.0), temp(102.0)],
+            ["<80", "80-85", "85-90", "90-95", "95-98", "98-100", "100-102", "102+"]
+        );
+        let mut watch = Watch::default();
+        watch.backoff(BackoffKind::Throttle, Some(96.0), true);
+        watch.backoff(BackoffKind::Temp, Some(102.5), true);
+        watch.backoff(BackoffKind::Throttle, Some(97.0), true);
+        assert_eq!(watch.recording_backoff, Some(BackoffKind::Temp));
+        assert_eq!(watch.peak_temp, Some(102.5));
+        watch.backoff(BackoffKind::Power, None, true);
+        assert_eq!(watch.recording_backoff, Some(BackoffKind::Power));
+        watch.cooled();
+        assert_eq!(watch.active_backoff, None);
+        assert_eq!(watch.recording_backoff, Some(BackoffKind::Power));
+        watch.saved();
+        assert_eq!(watch.recording_backoff, None);
+        assert_eq!(watch.peak_temp, None);
+        let keys = recording_keys(98.0, 2.5, 4.0, 60.0, Some(2500.0), Some(BackoffKind::Throttle), Some(99.2));
+        assert!(keys.contains(&"rec_backoff=throttle".to_string()));
+        assert!(keys.contains(&"rec_temp=98-100".to_string()));
+        assert!(recording_keys(98.0, 2.5, 4.0, 60.0, None, None, None).contains(&"rec_backoff=none".to_string()));
         assert!(proc::rss("self").is_some_and(|m| m > 0.0) && proc::age("self").is_some() && proc::cpu("self").is_some());
     }
 }

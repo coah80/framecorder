@@ -324,7 +324,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
     let sync = SyncView { on, available, error, devices: &devices, page, pairing, update: &update };
     let note = match state {
         "saved" => Some(("Saved 2026-09-23_01-43-02.mp4 · 00:12:34 · 3771.2 MB", true)),
-        "hot" => Some(("Headset at 95°C, recording at 45 fps until it cools", false)),
+        "hot" => Some(("Headset at 102°C, recording at 45 fps until it cools", false)),
         _ => None,
     };
     let hover_on = match state {
@@ -1334,13 +1334,24 @@ impl App {
                 }
                 recorder::Event::Saved { kind: Kind::Screenshot, .. } => self.screenshot_saved(),
                 recorder::Event::Failed { kind: Some(Kind::Screenshot), message } => self.screenshot_failed(message),
+                recorder::Event::Throttled { celsius, fps } => {
+                    self.watch.backoff(crate::stats::BackoffKind::Throttle, celsius.map(f64::from), self.recording.is_some());
+                    let msg = match celsius {
+                        Some(c) => format!("Headset is throttling at {c}°C, recording at {fps} fps until it cools"),
+                        None => format!("Headset is throttling, recording at {fps} fps until it cools"),
+                    };
+                    self.note = Some((msg, false));
+                }
                 recorder::Event::Hot { celsius, fps } => {
+                    self.watch.backoff(crate::stats::BackoffKind::Temp, Some(f64::from(celsius)), self.recording.is_some());
                     self.note = Some((format!("Headset at {celsius}°C, recording at {fps} fps until it cools"), false));
                 }
                 recorder::Event::PowerLimit { fps } => {
+                    self.watch.backoff(crate::stats::BackoffKind::Power, None, self.recording.is_some());
                     self.note = Some((format!("Headset hit its power limit, recording at {fps} fps until it eases"), false));
                 }
                 recorder::Event::Cooled { fps } => {
+                    self.watch.cooled();
                     self.note = Some((format!("Back to {fps} fps"), true));
                 }
                 recorder::Event::ClipWhileRecording => {
@@ -1375,6 +1386,7 @@ impl App {
         }
         let Some(exit) = r.exited() else { return };
         let r = self.recorder.take().expect("checked above");
+        self.watch.recorder_stopped();
         self.dirty = true;
         match exit {
             Ok(()) => {
@@ -1387,6 +1399,7 @@ impl App {
             Err(msg) => {
                 log::warn!("recorder stopped: {msg}");
                 self.recording = None;
+                self.watch.forget();
                 self.note = Some((msg, false));
                 self.retry_at = Some(Instant::now() + RETRY_AFTER);
             }

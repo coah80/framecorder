@@ -18,7 +18,6 @@ mod screenshot;
 mod tiles;
 #[cfg(test)]
 mod session_tests;
-mod thermal;
 mod writer;
 
 
@@ -35,7 +34,7 @@ use clap::{Parser, ValueEnum};
 use crate::encoder::{Codec, Encoder};
 use crate::gpu::Gpu;
 use crate::kms::Kms;
-use framecorder::openvr;
+use framecorder::{openvr, thermal};
 
 /// Encoder input slots. One being written, one being encoded, one spare.
 const SLOTS: usize = 3;
@@ -585,6 +584,25 @@ fn capture_loop(
 
         if fps >= 60 {
             match backoff.check(Instant::now()) {
+                Some(thermal::Change::Throttled(c)) => {
+                    step = 2;
+                    if args.qp.is_none() {
+                        enc.set_bitrate(args.bitrate * 1_000_000 / step);
+                    }
+                    window = (captured, dropped);
+                    last_status = Instant::now();
+                    gpu_time = Duration::ZERO;
+                    match c {
+                        Some(c) => log::warn!("the headset is thermally throttling at {c:.0}°C, recording at {} fps until it cools", fps / step),
+                        None => log::warn!("the headset is thermally throttling, recording at {} fps until it cools", fps / step),
+                    }
+                    if args.control {
+                        match c {
+                            Some(c) => println!("throttled {c:.0} {}", fps / step),
+                            None => println!("throttled - {}", fps / step),
+                        }
+                    }
+                }
                 Some(thermal::Change::Hot(c)) => {
                     step = 2;
                     if args.qp.is_none() {

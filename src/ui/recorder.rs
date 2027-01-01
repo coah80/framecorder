@@ -36,6 +36,7 @@ pub enum Event {
     ClipWhileRecording,
     Failed { kind: Option<Kind>, message: String },
     Perf { fps: f64, target: u32, gpu_ms: f64 },
+    Throttled { celsius: Option<u32>, fps: u32 },
     Hot { celsius: u32, fps: u32 },
     PowerLimit { fps: u32 },
     Cooled { fps: u32 },
@@ -63,6 +64,11 @@ pub fn parse_event(line: &str) -> Option<Event> {
             let mut parts = rest.split(' ');
             let (fps, target, gpu_ms) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
             Some(Event::Perf { fps, target, gpu_ms })
+        }
+        "throttled" => {
+            let (temp, fps) = rest.split_once(' ')?;
+            let celsius = if temp == "-" { None } else { Some(temp.parse().ok()?) };
+            Some(Event::Throttled { celsius, fps: fps.parse().ok()? })
         }
         "hot" => {
             let (celsius, fps) = rest.split_once(' ')?;
@@ -602,6 +608,8 @@ mod tests {
         );
         assert_eq!(parse_event("busy recording"), Some(Event::ClipWhileRecording));
         assert_eq!(parse_event("perf 71.5 72 4.44"), Some(Event::Perf { fps: 71.5, target: 72, gpu_ms: 4.44 }));
+        assert_eq!(parse_event("throttled 96 45"), Some(Event::Throttled { celsius: Some(96), fps: 45 }));
+        assert_eq!(parse_event("throttled - 45"), Some(Event::Throttled { celsius: None, fps: 45 }));
         assert_eq!(parse_event("hot 95 45"), Some(Event::Hot { celsius: 95, fps: 45 }));
         assert_eq!(parse_event("power 45"), Some(Event::PowerLimit { fps: 45 }));
         assert_eq!(parse_event("cooled 90"), Some(Event::Cooled { fps: 90 }));
