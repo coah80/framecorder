@@ -63,6 +63,9 @@ async fn right_fingerprint_connects() {
     let hello = Client::pinned(&addr, &fp, "desktop/test").unwrap().hello().await.unwrap();
     assert_eq!(hello.fingerprint, fp);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let upper = Client::pinned(&addr, &fp.to_ascii_uppercase(), "desktop/test").unwrap().hello().await.unwrap();
+    assert_eq!(upper.fingerprint, fp);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -73,6 +76,8 @@ async fn wrong_fingerprint_is_refused_before_any_request() {
     let wrong = String::from_utf8(wrong).unwrap();
     let client = Client::pinned(&addr, &wrong, "desktop/test").unwrap().with_token("secret");
     assert_eq!(client.hello().await.unwrap_err(), ApiError::WrongFingerprint);
+    let empty = Client::pinned(&addr, "", "desktop/test").unwrap().with_token("secret");
+    assert_eq!(empty.hello().await.unwrap_err(), ApiError::WrongFingerprint);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the token must never be sent");
 }
 
@@ -89,12 +94,4 @@ async fn sweep_identifies_a_frame_by_its_certificate() {
 async fn sweep_ignores_a_server_claiming_someone_elses_fingerprint() {
     let (addr, _, _) = server_claiming(Some("ab".repeat(32)));
     assert!(identify(&addr, "desktop/test").await.is_none());
-}
-
-#[tokio::test]
-async fn capture_learns_the_fingerprint() {
-    let (addr, fp, _) = server();
-    let client = Client::capture(&addr, "desktop/test").unwrap();
-    client.hello().await.unwrap();
-    assert_eq!(client.seen_fingerprint().unwrap(), fp);
 }

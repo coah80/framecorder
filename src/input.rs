@@ -24,7 +24,9 @@ const INVALID_DEVICE: i32 = 9;
 
 const SET: &str = "/actions/framecorder";
 const CLIP: &str = "/actions/framecorder/in/clip";
+const SCREENSHOT: &str = "/actions/framecorder/in/screenshot";
 const BUZZ: &str = "/actions/framecorder/out/haptic";
+const SCREENSHOT_BUZZ: &str = "/actions/framecorder/out/screenshot_haptic";
 
 /// The manifest and default bindings, written out next to each other at
 /// startup since SteamVR reads them from disk.
@@ -52,11 +54,20 @@ struct DigitalData {
     update_time: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub clip: bool,
+    pub screenshot: bool,
+    pub screenshot_held: bool,
+}
+
 pub struct Input {
     table: *const *const c_void,
     set: u64,
     clip: u64,
+    screenshot: u64,
     buzz: u64,
+    screenshot_buzz: u64,
     left_hand: u64,
 }
 
@@ -114,33 +125,40 @@ impl Input {
             table,
             set: handle(SLOT_ACTION_SET, SET)?,
             clip: handle(SLOT_ACTION, CLIP)?,
+            screenshot: handle(SLOT_ACTION, SCREENSHOT)?,
             buzz: handle(SLOT_ACTION, BUZZ)?,
+            screenshot_buzz: handle(SLOT_ACTION, SCREENSHOT_BUZZ)?,
             left_hand: handle(SLOT_SOURCE, "/user/hand/left")?,
         })
     }
 
-    /// True once each time the clip binding fires.
-    pub fn clip_pressed(&self) -> bool {
+    pub fn poll(&self) -> State {
         let mut active = ActiveSet { set: self.set, restricted_to_device: 0, secondary_set: 0, padding: 0, priority: 0 };
-        let mut data = DigitalData::default();
         unsafe {
             let update: unsafe extern "C" fn(*mut ActiveSet, u32, u32) -> i32 = slot(self.table, SLOT_UPDATE);
             if update(&mut active, std::mem::size_of::<ActiveSet>() as u32, 1) != 0 {
-                return false;
+                return State::default();
             }
             let get: unsafe extern "C" fn(u64, *mut DigitalData, u32, u64) -> i32 = slot(self.table, SLOT_DIGITAL);
-            if get(self.clip, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) != 0 {
-                return false;
-            }
+            let read = |action| {
+                let mut data = DigitalData::default();
+                if get(action, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) == 0 && data.active {
+                    (data.state && data.changed, data.state)
+                } else {
+                    (false, false)
+                }
+            };
+            let (clip, _) = read(self.clip);
+            let (screenshot, screenshot_held) = read(self.screenshot);
+            State { clip, screenshot, screenshot_held }
         }
-        data.active && data.state && data.changed
     }
 
     /// A short buzz on whichever hand the binding is on.
-    pub fn buzz(&self) {
+    pub fn buzz(&self, screenshot: bool) {
         unsafe {
             let f: unsafe extern "C" fn(u64, f32, f32, f32, f32, u64) -> i32 = slot(self.table, SLOT_HAPTIC);
-            f(self.buzz, 0.0, 0.08, 160.0, 0.6, 0);
+            f(if screenshot { self.screenshot_buzz } else { self.buzz }, 0.0, 0.08, 160.0, 0.6, 0);
         }
     }
 

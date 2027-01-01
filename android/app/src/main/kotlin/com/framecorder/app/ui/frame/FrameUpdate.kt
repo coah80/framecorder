@@ -76,6 +76,7 @@ fun FrameUpdateCard(update: FrameUpdate?, updating: Boolean, onUpdate: () -> Uni
                     Text(
                         when {
                             updating -> "updating"
+                            offer?.latest?.contains("-nightly.") == true -> "new nightly build"
                             offer?.latest != null -> "${offer.latest} is out"
                             else -> "a newer version is out"
                         },
@@ -85,7 +86,7 @@ fun FrameUpdateCard(update: FrameUpdate?, updating: Boolean, onUpdate: () -> Uni
                 }
                 update?.installed?.takeIf { it.isNotBlank() }?.let { installed ->
                     Text(
-                        "has $installed",
+                        "has ${if ("-nightly." in installed) "nightly" else installed}",
                         style = DataStyle.copy(color = ink),
                         modifier = Modifier.clip(CircleShape).background(ink.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 6.dp),
                     )

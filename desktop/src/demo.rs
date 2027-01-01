@@ -10,7 +10,7 @@ use framecorder_app_lib::core::engine::{Progress, State, Status};
 use framecorder_app_lib::core::live::{LivePhase, LiveStatus};
 use framecorder_app_lib::core::report::Sent;
 
-use crate::app::{Batch, DesktopUpdate, FrameApp, Page, Speed};
+use crate::app::{Batch, DesktopUpdate, Filter, FrameApp, Page, Speed};
 use crate::check::{Check, Outcome, Step};
 use crate::preview::{self, Note};
 use crate::remote::Live;
@@ -20,6 +20,9 @@ use crate::sync::Clip;
 
 pub const SCREENS: &[&str] = &[
     "clips",
+    "screenshots",
+    "lightbox",
+    "screenshots-empty",
     "list",
     "clips-selecting",
     "list-selecting",
@@ -27,6 +30,9 @@ pub const SCREENS: &[&str] = &[
     "unreachable",
     "pair",
     "settings",
+    "settings-nightly",
+    "settings-channel-menu",
+    "settings-screenshots",
     "settings-folder",
     "settings-folder-missing",
     "settings-folder-error",
@@ -66,6 +72,7 @@ fn status(state: State, update: bool) -> Status {
         state,
         message: (state == State::Unreachable).then(|| "trying again in 12 s, last seen at 192.168.1.42".into()),
         update: Some(UpdateStatus {
+            channel: Some("release".into()),
             installed: "0.6.2".into(),
             latest: Some("0.7.0".into()),
             available: update,
@@ -99,13 +106,13 @@ fn clips() -> Vec<Clip> {
             host: "demo".into(),
             // named the way the frame names them
             name: at(d, h, m).format("%Y-%m-%d_%H-%M-%S.mp4").to_string(),
-            is_clip,
+            kind: if is_clip { "clip" } else { "recording" }.into(),
             size,
             created: at(d, h, m).timestamp(),
             duration_s: Some(len),
             // landed a few minutes after it was saved
             synced_at: at(d, h, m).timestamp() + 180,
-            location: place(i, &at(d, h, m).format("%Y-%m-%d_%H-%M-%S.mp4").to_string()),
+            location: place("clips", FILES[i], &at(d, h, m).format("%Y-%m-%d_%H-%M-%S.mp4").to_string()),
         })
         .collect()
 }
@@ -124,9 +131,13 @@ const FILES: [&[u8]; 9] = [
     include_bytes!("../assets/demo/clip8.mp4"),
 ];
 
-fn place(i: usize, name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join("framecorder-demo").join("clips").join(name);
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| std::fs::write(&path, FILES[i % FILES.len()]));
+pub fn dir() -> PathBuf {
+    std::env::temp_dir().join("framecorder-demo")
+}
+
+fn place(folder: &str, bytes: &[u8], name: &str) -> PathBuf {
+    let path = dir().join(folder).join(name);
+    let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| std::fs::write(&path, bytes));
     if let Err(e) = written {
         log::warn!("couldn't write the demo clip {}: {e}", path.display());
     }
@@ -135,13 +146,14 @@ fn place(i: usize, name: &str) -> PathBuf {
 
 /// a frame with its tab up and a 30 s clip buffer going
 fn remote() -> Remote {
-    Remote { available: true, ready: true, recording: false, running: false, elapsed_ms: 0, clips: Some(30), clip_ready: true, live_viewers: Some(0) }
+    Remote { available: true, ready: true, recording: false, running: false, elapsed_ms: 0, clips: Some(30), clip_ready: true, screenshots: true, live_viewers: Some(0) }
 }
 
 fn recording() -> Recording {
     Recording {
         shape: "wide".into(),
         quality: "high".into(),
+        resolution: Some("1080p".into()),
         fps: "auto".into(),
         game_audio: true,
         mic: true,
@@ -155,6 +167,7 @@ fn recording() -> Recording {
         codec: Some("hevc".into()),
         format: Some("mp4".into()),
         remux: Some(false),
+        record_tab: Some(false),
         folder: Some(String::new()),
         // most headsets have nothing plugged in
         folders: Some(vec![Folder { path: String::new(), name: "Videos".into(), plugged_in: true }]),
@@ -213,8 +226,63 @@ fn seed_report(app: &mut FrameApp, phase: Phase) {
     app.report.phase = phase;
 }
 
-pub fn seed(app: &mut FrameApp, screen: &str) {
+pub fn seed(app: &mut FrameApp, screen: &str, cx: &mut gpui::Context<FrameApp>) {
     app.clips = clips();
+    let images: [&[u8]; 2] = [
+        include_bytes!("../../site/img/tab-home.png"),
+        include_bytes!("../../assets/framecorder-banner.png"),
+    ];
+    for (i, png) in images.into_iter().enumerate() {
+        let created = app.clips[0].created + 60;
+        let name = crate::format::local(created).format("%Y-%m-%d_%H-%M-%S.png").to_string();
+        app.clips.insert(0, Clip {
+            key: format!("demo/screenshot-{i}"),
+            host: "demo".into(),
+            kind: "screenshot".into(),
+            size: png.len() as u64,
+            created,
+            duration_s: None,
+            synced_at: created + 180,
+            location: place("clips/screenshots", png, &name),
+            name,
+        });
+    }
+    if matches!(screen, "screenshots" | "lightbox" | "screenshots-empty") {
+        app.filter = Filter::Screenshot;
+        if screen == "lightbox" {
+            app.open_screenshot(&app.clips[0].clone(), cx);
+        } else if screen == "screenshots-empty" {
+            app.query = "yesterday".into();
+        }
+    }
+    if screen.starts_with("settings") || screen == "folder-missing" {
+        if screen != "folder-missing" {
+            app.page = Page::Settings;
+        }
+        if let Ok(default) = crate::sync::default_download_dir() {
+            app.core.default_dir = default;
+        }
+        match screen {
+            "settings-nightly" => app.channel = crate::prefs::Channel::Nightly,
+            "settings-channel-menu" => {
+                app.channel = crate::prefs::Channel::Nightly;
+                app.menu = Some("channel-desktop".into());
+            }
+            "settings-folder" => app.core.custom_folder = Some("/mnt/games/framecorder".into()),
+            "settings-screenshots" => app.core.custom_screenshots_folder = Some("/mnt/photos/framecorder".into()),
+            "settings-folder-missing" | "folder-missing" => {
+                app.core.custom_folder = Some("/mnt/usb/framecorder".into());
+                app.core.folder_error = Some("folder not found".into());
+            }
+            "settings-folder-error" => {
+                app.folder_pick_error[crate::app::FolderKind::Videos as usize] =
+                    Some("can't save to /mnt/readonly/clips: permission denied, pick another folder".into());
+            }
+            _ => {}
+        }
+        let core = &mut app.core;
+        core.set_folders(core.custom_folder.clone(), core.custom_screenshots_folder.clone());
+    }
     app.statuses = vec![status(State::Connected, false)];
     if screen.starts_with("frame") {
         app.page = Page::Frame;
@@ -226,7 +294,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
     }
     match screen {
         "list" | "list-selecting" => app.grid = false,
-        "frame-mics" => app.menu = Some("mic"),
+        "frame-mics" => app.menu = Some("mic".into()),
         "syncing" => {
             app.statuses = vec![status(State::Connected, true)];
             app.frame_updating.insert("demo".into());
@@ -243,6 +311,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
             let t = Instant::now();
             app.speed = Some(Speed::after(Some(Speed::after(None, "incoming", 26_800_000, t)), "incoming", 31_000_000, t + Duration::from_secs(1)));
             app.desktop = DesktopUpdate::Available(Release {
+                nightly: false,
                 version: "0.2.0".into(),
                 url: "demo".into(),
                 listing: "demo".into(),
@@ -272,38 +341,6 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
             ];
             app.pairing.selected = Some("a".into());
             app.pairing.code = "481".into();
-        }
-        "settings" => {
-            app.page = Page::Settings;
-            if let Ok(default) = crate::sync::default_download_dir() {
-                app.core.download_dir = default;
-            }
-        }
-        "settings-folder" => {
-            app.page = Page::Settings;
-            let custom = PathBuf::from("/mnt/games/framecorder");
-            app.core.download_dir = custom.clone();
-            app.core.custom_folder = Some(custom);
-        }
-        "settings-folder-missing" => {
-            app.page = Page::Settings;
-            let custom = PathBuf::from("/mnt/usb/framecorder");
-            app.core.download_dir = custom.clone();
-            app.core.custom_folder = Some(custom);
-            app.core.folder_error = Some("folder not found".into());
-        }
-        "settings-folder-error" => {
-            app.page = Page::Settings;
-            if let Ok(default) = crate::sync::default_download_dir() {
-                app.core.download_dir = default;
-            }
-            app.folder_pick_error = Some("can't save to /mnt/readonly/clips: permission denied, pick another folder".into());
-        }
-        "folder-missing" => {
-            let custom = PathBuf::from("/mnt/usb/framecorder");
-            app.core.download_dir = custom.clone();
-            app.core.custom_folder = Some(custom);
-            app.core.folder_error = Some("folder not found".into());
         }
         "frame-recording" => {
             let rec = Remote { recording: true, running: true, elapsed_ms: 222_000, clip_ready: false, ..remote() };
@@ -346,7 +383,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
                 folders.push(Folder { path: "/run/media/steamos/SD CARD/framecorder".into(), name: "microSD card".into(), plugged_in: true });
             }
             app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(remote())) });
-            app.menu = Some("folder");
+            app.menu = Some("folder".into());
         }
         // set to the right eye, with the panels unlocked
         "frame-eye" => {
@@ -360,8 +397,9 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         }
         // a frame too old to blend: it doesn't say who's watching, so the choice is greyed
         "frame-no-blend" => {
-            let old = Remote { live_viewers: None, ..remote() };
-            app.live.insert("demo".into(), live(Some(old)));
+            let old = Remote { screenshots: false, live_viewers: None, ..remote() };
+            let rec = Recording { resolution: None, record_tab: None, ..recording() };
+            app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(old)) });
         }
         "live" => seed_live(app, None, false),
         "live-connecting" => seed_live(app, Some(LivePhase::Connecting), false),
@@ -373,7 +411,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         "live-error" => seed_live(app, Some(LivePhase::Error), false),
         "live-old" => {
             seed_live(app, None, false);
-            app.live.insert("demo".into(), live(Some(Remote { live_viewers: None, ..remote() })));
+            app.live.insert("demo".into(), live(Some(Remote { screenshots: false, live_viewers: None, ..remote() })));
         }
         "live-no-ffmpeg" => {
             seed_live(app, Some(LivePhase::Live), false);
@@ -385,7 +423,7 @@ pub fn seed(app: &mut FrameApp, screen: &str) {
         "report-error" => seed_report(app, Phase::Failed("couldn't send the report; check your internet connection and try again".into())),
         // a frame whose panels aren't unlocked: a square was picked, but it records steamvr's view
         "frame-locked" => {
-            let rec = Recording { shape: "square".into(), panels: Some(false), ..recording() };
+            let rec = Recording { shape: "square".into(), resolution: Some("1440p".into()), panels: Some(false), ..recording() };
             app.live.insert("demo".into(), Live { recording: Some(rec), ..live(Some(remote())) });
         }
         "check" => {

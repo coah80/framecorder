@@ -191,13 +191,18 @@ mod tests {
     #[test]
     fn lines_up_and_adds() {
         let mut m = Mixer::new(2, None);
-        m.add(0, 0, &[0.25; 8]); // frames 0..4
-        m.add(1, 2, &[0.5; 8]); // frames 2..6
+        m.add(0, 0, &[0.25; 8]);
+        m.add(1, 2, &[0.5; 8]);
         let (start, out) = m.take(false).unwrap();
         assert_eq!(start, 0);
-        // Frames 0-1 game only, 2-3 both.
         assert_eq!(&out[..4], &[0.25; 4]);
         assert_eq!(&out[4..8], &[0.75; 4]);
+
+        let mut c = Mixer::new(2, None);
+        c.add(0, 0, &[0.9, -0.9]);
+        c.add(1, 0, &[0.9, -0.9]);
+        let (_, out) = c.take(true).unwrap();
+        assert_eq!(out, vec![1.0, -1.0]);
     }
 
     #[test]
@@ -210,18 +215,8 @@ mod tests {
     }
 
     #[test]
-    fn clamps() {
-        let mut m = Mixer::new(2, None);
-        m.add(0, 0, &[0.9; 2]);
-        m.add(1, 0, &[0.9; 2]);
-        let (_, out) = m.take(true).unwrap();
-        assert_eq!(out, vec![1.0, 1.0]);
-    }
-
-    #[test]
     fn the_rest_ducks_under_the_voice_as_far_as_it_needs_and_comes_back() {
         let second = RATE as usize;
-        // half a second of talking, then quiet
         let mix = |game: f32, voice: f32| {
             let mut talk = vec![voice; second / 2 * 2];
             talk.resize(second * 3 * 2, 0.0);
@@ -232,25 +227,17 @@ mod tests {
             move |secs: f32| out[(secs * RATE as f32) as usize * 2]
         };
         let loud = mix(0.8, 0.2);
-        // talking: a loud game sits half as loud as the voice
         assert!((loud(0.4) - (0.2 * UNDER + 0.2)).abs() < 0.01, "{}", loud(0.4));
-        // the duck holds through a short pause, then the game comes back
         assert!(loud(0.6) < 0.2 * UNDER + 0.01, "{}", loud(0.6));
         assert!((loud(2.9) - 0.8).abs() < 0.01, "{}", loud(2.9));
-        // a game already under the voice isn't touched
         let quiet = mix(0.05, 0.2);
         assert!((quiet(0.4) - 0.25).abs() < 0.001, "{}", quiet(0.4));
-        // under a whisper the game still keeps a little of itself
         let whisper = mix(0.8, 0.02);
         assert!((whisper(0.4) - (0.8 * FLOOR + 0.02)).abs() < 0.005, "{}", whisper(0.4));
-    }
-
-    #[test]
-    fn nothing_ducks_without_a_voice() {
-        let mut m = Mixer::new(2, Some(1));
-        m.add(0, 0, &[0.8; 9600]);
-        m.add(1, 0, &[0.0; 9600]);
-        let (_, out) = m.take(true).unwrap();
+        let mut silent = Mixer::new(2, Some(1));
+        silent.add(0, 0, &[0.8; 9600]);
+        silent.add(1, 0, &[0.0; 9600]);
+        let (_, out) = silent.take(true).unwrap();
         assert!(out.iter().all(|s| *s == 0.8));
     }
 }

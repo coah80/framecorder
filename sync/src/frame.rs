@@ -69,17 +69,12 @@ mod tests {
     fn reads_the_headsets_battery_not_a_controllers() {
         let dir = tempfile::tempdir().unwrap();
         supply(dir.path(), "AC", &[("type", "Mains"), ("online", "1")]);
-        supply(dir.path(), "controller", &[("type", "Battery"), ("scope", "Device"), ("capacity", "12"), ("status", "Discharging")]);
-        supply(dir.path(), "battery", &[("type", "Battery"), ("capacity", "82"), ("status", "Charging")]);
-        assert_eq!(battery(dir.path()), json!({ "percent": 82, "charging": true }));
-    }
-
-    #[test]
-    fn no_battery_is_null() {
-        let dir = tempfile::tempdir().unwrap();
-        supply(dir.path(), "AC", &[("type", "Mains")]);
         assert_eq!(battery(dir.path()), Value::Null);
         assert_eq!(battery(&dir.path().join("missing")), Value::Null);
+        supply(dir.path(), "a_controller", &[("type", "Battery"), ("scope", "Device"), ("capacity", "12"), ("status", "Discharging")]);
+        assert_eq!(battery(dir.path()), Value::Null);
+        supply(dir.path(), "battery", &[("type", "Battery"), ("capacity", "82"), ("status", "Charging")]);
+        assert_eq!(battery(dir.path()), json!({ "percent": 82, "charging": true }));
     }
 
     #[test]

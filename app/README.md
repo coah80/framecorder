@@ -1,6 +1,6 @@
 # framecorder sync client
 
-Gets clips and recordings off your Steam Frame over Wi-Fi. It talks to
+Gets clips, recordings and screenshots off your Steam Frame over Wi-Fi. It talks to
 `framecorder-sync` on the headset (see `../sync`). There's no UI in here:
 the desktop app (`../desktop`) and the Android app (`../android`, through
 UniFFI) both run this same sync core from `src/core`, and `framecorder-app`

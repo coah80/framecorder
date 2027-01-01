@@ -50,8 +50,8 @@ usage:
   framecorder-desktop                  start the app
   framecorder-desktop --minimized      start in the tray, if it's set to keep running
   framecorder-desktop --demo <screen>  made up frames and clips, nothing syncs.
-                                       screens: clips, list, clips-selecting, list-selecting, syncing, unreachable, pair, settings,
-                                       settings-folder, settings-folder-missing, settings-folder-error, folder-missing, frame,
+                                       screens: clips, screenshots, lightbox, screenshots-empty, list, clips-selecting, list-selecting, syncing, unreachable, pair, settings,
+                                       settings-nightly, settings-channel-menu, settings-screenshots, settings-folder, settings-folder-missing, settings-folder-error, folder-missing, frame,
                                        frame-recording, frame-paused, frame-old, frame-closed, frame-unreachable, frame-syncing,
                                        frame-eye, frame-blended, frame-no-blend, frame-locked, frame-mics, frame-folders, check, live,
                                        live-connecting, live-on, live-fullscreen, live-error, live-old, live-no-ffmpeg, report,
@@ -126,7 +126,7 @@ fn main() {
 
     // only one of us, the second launch just brings the first one up. this
     // comes before the engine starts, so the second copy never syncs anything
-    let state_dir = if demo.is_some() { std::env::temp_dir().join("framecorder-demo") } else { sync::state_dir() };
+    let state_dir = if demo.is_some() { demo::dir() } else { sync::state_dir() };
     let _ = std::fs::create_dir_all(&state_dir);
     let _lock = if demo.is_none() {
         match sync::single_instance(&state_dir, if after_update { Duration::from_secs(10) } else { Duration::ZERO }) {
@@ -207,7 +207,8 @@ fn main() {
         let app = cx.new(|cx| {
             let mut app = FrameApp::new(core, rx, is_demo, cx);
             if let Some(screen) = &demo {
-                demo::seed(&mut app, screen);
+                demo::seed(&mut app, screen, cx);
+                app.request_thumbs(cx);
             }
             if closed_old {
                 app.toast("closed the old framecorder app", cx);
@@ -219,7 +220,13 @@ fn main() {
         // a clip's notification opens it, or shows it in its folder
         let notified = app.clone();
         cx.on_system_notification_response(move |resp, cx| {
-            notified.update(cx, |app, cx| app.notification_response(resp, cx));
+            let viewing = notified.update(cx, |app, cx| {
+                app.notification_response(resp, cx);
+                app.screenshot.is_some()
+            });
+            if viewing {
+                open_main(cx);
+            }
         });
 
         // the tray, unless this is a demo. it needs the window system up, so after the app
@@ -236,16 +243,20 @@ fn main() {
                                 cx.update(|cx| match msg {
                                     TrayMsg::Open => open_main(cx),
                                     TrayMsg::SyncNow => cx.global::<Main>().app.clone().update(cx, |app, cx| {
-                                        if app.core.folder_error.is_some() {
-                                            app.retry_folder(cx);
+                                        if let Some(kind) = app::FolderKind::ALL.into_iter().find(|k| k.error(&app.core).is_some()) {
+                                            app.retry_folder(kind, cx);
+                                        } else {
+                                            app.core.engine.retry_now();
                                         }
-                                        app.core.engine.retry_now();
                                     }),
                                     TrayMsg::Record => {
                                         cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_record(cx))
                                     }
                                     TrayMsg::Clip => {
                                         cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_clip(cx))
+                                    }
+                                    TrayMsg::Screenshot => {
+                                        cx.global::<Main>().app.clone().update(cx, |app, cx| app.tray_screenshot(cx))
                                     }
                                     TrayMsg::Quit => cx.global::<Main>().app.clone().update(cx, |app, cx| app.quit(cx)),
                                 });

@@ -141,4 +141,12 @@ grep -q "resuming big.mp4 at $PART" "$WORK/app2.log" || fail "didn't resume: $(c
 cmp -s "$HOST_DL/big.mp4" "$V/big.mp4" || fail "resumed file differs"
 pass "killed download resumed from byte $PART"
 
+mkdir -p "$V/screenshots"
+cp "$ROOT/assets/icons/128x128.png" "$V/screenshots/x.png.part"
+mv "$V/screenshots/x.png.part" "$V/screenshots/x.png"
+for _ in $(seq 100); do [ -f "$DL/screenshots/x.png" ] && break; sleep 0.05; done
+cmp -s "$DL/screenshots/x.png" "$V/screenshots/x.png" || fail "screenshot did not sync"
+cmp -s "$DL/clips/x.mp4" "$V/clips/x.mp4" || fail "screenshot replaced a clip"
+pass "screenshot synced alongside a clip with the same name"
+
 echo "all good"

@@ -38,7 +38,7 @@ impl State {
 }
 
 /// adds what was typed or pasted, up to the limit, dropping control characters
-pub fn push_typed(description: &mut String, text: &str) {
+fn push_typed(description: &mut String, text: &str) {
     let room = MOST.saturating_sub(description.chars().count());
     description.extend(text.chars().filter(|c| !c.is_control() || *c == '\n').take(room));
 }

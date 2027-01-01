@@ -12,5 +12,6 @@ pub mod report;
 pub mod seal;
 pub mod signed;
 pub mod stats;
+pub mod thermal;
 pub mod toast;
 pub mod ui;

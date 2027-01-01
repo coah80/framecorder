@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -139,7 +140,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-private enum class Filter(val label: String) { All("all"), Clips("clips"), Recordings("recordings") }
+private enum class Filter(val label: String) { All("all"), Clips("clips"), Recordings("recordings"), Screenshots("screenshots") }
 
 @Composable
 fun LibraryScreen(
@@ -168,14 +169,23 @@ fun LibraryScreen(
     }
 
     val here = clips.filter { it.key !in missing }
-    val words = query.trim().lowercase()
+    val words = remember(query) { query.lowercase().split(Regex("\\s+")).filter(String::isNotEmpty) }
     val shown = here.filter {
         val kind = when (filter) {
             Filter.All -> true
             Filter.Clips -> it.kind == "clip"
-            Filter.Recordings -> it.kind != "clip"
+            Filter.Recordings -> it.kind == "recording"
+            Filter.Screenshots -> it.kind == "screenshot"
         }
-        kind && (words.isEmpty() || words in "${time(it.created)} ${day(it.created)} ${it.kind} ${it.name}".lowercase())
+        if (!kind || words.isEmpty()) return@filter kind
+        val media = when (it.kind) {
+            "clip" -> "clip clips video"
+            "recording" -> "recording recordings video"
+            "screenshot" -> "screenshot screenshots photo image"
+            else -> it.kind
+        }
+        val text = "${time(it.created)} ${day(it.created)} $media ${it.name}".lowercase()
+        words.all { word -> word in text }
     }
     val byDay = remember(shown) { shown.sortedByDescending { it.created }.groupBy { dayKey(it.created) }.toList() }
     val order = remember(byDay) { byDay.flatMap { (_, list) -> list.map { it.key } } }
@@ -316,7 +326,7 @@ fun LibraryScreen(
                 full("header") {
                     Header(
                         subtitle = if (here.isEmpty()) "nothing on this phone yet"
-                        else "${here.size} ${if (here.size == 1) "video" else "videos"} · ${size(here.sumOf { it.size })} on this phone",
+                        else "${here.size} ${if (here.size == 1) "file" else "files"} · ${size(here.sumOf { it.size })} on this phone",
                         searchable = here.isNotEmpty(),
                         searching = searching,
                         paired = frames.isNotEmpty(),
@@ -358,16 +368,32 @@ fun LibraryScreen(
                 }
                 if (shown.isEmpty() && here.isNotEmpty()) {
                     full("none") {
-                        Text(
-                            when {
-                                words.isNotEmpty() -> "nothing matches \"$query\"."
-                                filter == Filter.Clips -> "no clips"
-                                else -> "no recordings"
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.animateItem().fadeThrough({ swap.value }, 0).padding(horizontal = 8.dp, vertical = 24.dp),
-                        )
+                        Column(
+                            Modifier.animateItem().fadeThrough({ swap.value }, 0).padding(horizontal = 8.dp, vertical = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                when {
+                                    words.isNotEmpty() -> "nothing matches \"$query\"."
+                                    filter == Filter.Clips -> "no clips"
+                                    filter == Filter.Screenshots -> "no screenshots"
+                                    else -> "no recordings"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (query.isNotEmpty()) {
+                                    Button(onClick = {
+                                        query = ""
+                                        clear()
+                                    }) { Text("clear search") }
+                                }
+                                if (filter != Filter.All) {
+                                    Button(onClick = { pick(Filter.All) }) { Text("show all") }
+                                }
+                            }
+                        }
                     }
                 }
                 days(
@@ -587,7 +613,7 @@ private fun DayPill(day: String, filter: Filter, transfer: Transfer?, haze: Haze
 @Composable
 private fun Incoming(t: Transfer, frame: FrameStatus?, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val progress by animateFloatAsState(t.fraction, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "download")
-    val what = if (t.id.startsWith("r")) "a recording" else "a clip"
+    val what = com.framecorder.app.ui.common.incoming(t.id)
     Column(
         modifier
             .fillMaxWidth()
@@ -672,12 +698,11 @@ private fun Search(query: String, onQuery: (String) -> Unit, modifier: Modifier 
     )
 }
 
-/** Clips or recordings only; tapping the one that's on goes back to everything. */
 @Composable
 private fun FilterChips(filter: Filter, onPick: (Filter) -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (option in listOf(Filter.Clips, Filter.Recordings)) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (option in listOf(Filter.Clips, Filter.Recordings, Filter.Screenshots)) {
             val on = filter == option
             FilterChip(
                 selected = on,
@@ -822,7 +847,7 @@ private fun Empty(paired: Boolean, trouble: FrameStatus?, onFrame: () -> Unit) {
         Text(
             when {
                 trouble != null -> "waiting for ${trouble.name}"
-                else -> "no videos"
+                else -> "no files"
             },
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,

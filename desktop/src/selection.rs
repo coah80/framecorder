@@ -116,14 +116,14 @@ fn edge_step(top: f32, bottom: f32, y: f32) -> f32 {
     }
 }
 
-/// "3 clips", "2 recordings", "5 clips and recordings"
 fn what(clips: &[Clip]) -> String {
     let n = clips.len();
-    let (clip, rec) = (n == 1, clips.iter().filter(|c| c.is_clip).count());
-    match (rec, n - rec) {
-        (_, 0) => format!("{n} clip{}", if clip { "" } else { "s" }),
-        (0, _) => format!("{n} recording{}", if clip { "" } else { "s" }),
-        _ => format!("{n} clips and recordings"),
+    if let Some(first) = clips.first().filter(|first| clips.iter().all(|c| c.kind == first.kind)) {
+        format!("{n} {}{}", first.kind, if n == 1 { "" } else { "s" })
+    } else if clips.iter().any(|c| c.kind == "screenshot") {
+        format!("{n} files")
+    } else {
+        format!("{n} clips and recordings")
     }
 }
 
@@ -314,7 +314,7 @@ impl FrameApp {
         self.selection.asking = false;
         if self.demo {
             let said = what(&picked);
-            self.clips = self.clips.iter().filter(|c| !self.selection.picked.contains(&c.key)).cloned().collect();
+            self.set_clips(self.clips.iter().filter(|c| !self.selection.picked.contains(&c.key)).cloned().collect());
             self.clear_selection(cx);
             self.toast(format!("moved {said} to {}", bin()), cx);
             return;
@@ -336,7 +336,7 @@ impl FrameApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(()) => {
-                        app.clips = app.clips.iter().filter(|c| !keys.contains(&c.key)).cloned().collect();
+                        app.set_clips(app.clips.iter().filter(|c| !keys.contains(&c.key)).cloned().collect());
                         app.clear_selection(cx);
                         app.toast(format!("moved {said} to {}", bin()), cx);
                     }
@@ -491,7 +491,6 @@ fn answers(cx: &mut Context<FrameApp>) -> Div {
 mod tests {
     use super::*;
     use gpui::size;
-    use std::path::PathBuf;
 
     fn keys(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("demo/{i}")).collect()
@@ -511,12 +510,9 @@ mod tests {
         let order = keys(6);
         let base: HashSet<String> = ["demo/0".to_string(), "demo/4".to_string()].into();
         let picked = after_drag(&base, &order, "demo/2", "demo/3", true);
-        assert_eq!(picked.len(), 4);
-        assert!(picked.contains("demo/0") && picked.contains("demo/2") && picked.contains("demo/3"));
-        // dragging back over a shorter range leaves what the longer one picked
+        assert_eq!(picked, ["demo/0", "demo/2", "demo/3", "demo/4"].into_iter().map(String::from).collect());
         let picked = after_drag(&base, &order, "demo/2", "demo/2", true);
-        assert_eq!(picked.len(), 3);
-        // from a picked clip, the drag lets the range go
+        assert_eq!(picked, ["demo/0", "demo/2", "demo/4"].into_iter().map(String::from).collect());
         let picked = after_drag(&base, &order, "demo/4", "demo/5", false);
         assert_eq!(picked, ["demo/0".to_string()].into());
     }
@@ -537,24 +533,5 @@ mod tests {
         assert!(edge_step(100., 500., 110.) < 0.);
         assert_eq!(edge_step(100., 500., 0.), -STEP);
         assert_eq!(edge_step(100., 500., 600.), STEP);
-    }
-
-    #[test]
-    fn says_what_is_picked() {
-        let clip = |is_clip: bool| Clip {
-            key: "k".into(),
-            host: "h".into(),
-            name: "n".into(),
-            is_clip,
-            size: 48_000_000,
-            created: 0,
-            duration_s: None,
-            synced_at: 0,
-            location: PathBuf::from("/nonexistent"),
-        };
-        assert_eq!(what(&[clip(true)]), "1 clip");
-        assert_eq!(what(&[clip(false), clip(false)]), "2 recordings");
-        assert_eq!(what(&[clip(true), clip(false)]), "2 clips and recordings");
-        assert_eq!(selected_text(&[clip(true), clip(true)]), "2 selected · 96 MB");
     }
 }

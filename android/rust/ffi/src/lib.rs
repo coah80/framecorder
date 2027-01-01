@@ -65,6 +65,7 @@ impl From<engine::State> for FrameState {
 /// What the Frame says about its own framecorder updates.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FrameUpdate {
+    pub channel: Option<String>,
     /// The version on the Frame.
     pub installed: String,
     /// The newest one, when the release says (older ones didn't).
@@ -77,7 +78,7 @@ pub struct FrameUpdate {
 
 impl From<&api::UpdateStatus> for FrameUpdate {
     fn from(u: &api::UpdateStatus) -> Self {
-        Self { installed: u.installed.clone(), latest: u.latest.clone(), available: u.available, updating: u.updating }
+        Self { channel: u.channel.clone(), installed: u.installed.clone(), latest: u.latest.clone(), available: u.available, updating: u.updating }
     }
 }
 
@@ -125,7 +126,6 @@ pub struct Clip {
     pub host: String,
     pub id: String,
     pub name: String,
-    /// "clip" or "recording".
     pub kind: String,
     pub size: i64,
     /// Unix seconds, when the Frame saved it.
@@ -207,6 +207,7 @@ pub struct RemoteState {
     pub clip_secs: Option<u32>,
     /// A clip can be saved right now.
     pub clip_ready: bool,
+    pub screenshots: bool,
     /// How many apps are watching live; null on headsets too old for live
     /// view and blended eyes.
     pub live_viewers: Option<u32>,
@@ -222,6 +223,7 @@ impl From<&api::Remote> for RemoteState {
             elapsed_ms: r.elapsed_ms,
             clip_secs: r.clips,
             clip_ready: r.clip_ready,
+            screenshots: r.screenshots,
             live_viewers: r.live_viewers,
         }
     }
@@ -232,8 +234,8 @@ impl From<&api::Remote> for RemoteState {
 pub struct RecordingSettings {
     /// wide, square, tall or both
     pub shape: String,
-    /// standard, high or max
     pub quality: String,
+    pub resolution: Option<String>,
     /// auto, 60 or 30
     pub fps: String,
     pub game_audio: bool,
@@ -260,6 +262,7 @@ pub struct RecordingSettings {
     pub format: Option<String>,
     /// Recordings in mkv come out as mp4 once they're done.
     pub remux: Option<bool>,
+    pub record_tab: Option<bool>,
     /// Where recordings go, a path from `folders`. Older headsets can't pick.
     pub folder: Option<String>,
     pub folders: Option<Vec<FolderChoice>>,
@@ -286,6 +289,7 @@ impl From<api::Recording> for RecordingSettings {
         Self {
             shape: r.shape,
             quality: r.quality,
+            resolution: r.resolution,
             fps: r.fps,
             game_audio: r.game_audio,
             mic: r.mic,
@@ -300,6 +304,7 @@ impl From<api::Recording> for RecordingSettings {
             codec: r.codec,
             format: r.format,
             remux: r.remux,
+            record_tab: r.record_tab,
             folder: r.folder,
             folders: r.folders.map(|f| f.into_iter().map(|f| FolderChoice { path: f.path, name: f.name, plugged_in: f.plugged_in }).collect()),
         }
@@ -312,6 +317,8 @@ pub struct RecordingPatch {
     pub shape: Option<String>,
     #[uniffi(default = None)]
     pub quality: Option<String>,
+    #[uniffi(default = None)]
+    pub resolution: Option<String>,
     #[uniffi(default = None)]
     pub fps: Option<String>,
     #[uniffi(default = None)]
@@ -337,6 +344,8 @@ pub struct RecordingPatch {
     #[uniffi(default = None)]
     pub remux: Option<bool>,
     #[uniffi(default = None)]
+    pub record_tab: Option<bool>,
+    #[uniffi(default = None)]
     pub folder: Option<String>,
 }
 
@@ -345,6 +354,7 @@ impl From<RecordingPatch> for api::RecordingPatch {
         Self {
             shape: r.shape,
             quality: r.quality,
+            resolution: r.resolution,
             fps: r.fps,
             game_audio: r.game_audio,
             mic: r.mic,
@@ -357,6 +367,7 @@ impl From<RecordingPatch> for api::RecordingPatch {
             codec: r.codec,
             format: r.format,
             remux: r.remux,
+            record_tab: r.record_tab,
             folder: r.folder,
         }
     }
@@ -429,7 +440,7 @@ struct GallerySink {
 
 impl GallerySink {
     fn subdir(clip: &RemoteClip) -> String {
-        if clip.kind == "clip" { "clips" } else { "" }.into()
+        clip.subdir().into()
     }
 }
 
@@ -803,6 +814,12 @@ impl Core {
         Ok(())
     }
 
+    pub async fn set_update_channel(&self, fingerprint: String, channel: String) -> Result<(), CoreError> {
+        let engine = self.engine.clone();
+        self.on_rt(async move { engine.set_update_channel(&fingerprint, &channel).await }).await??;
+        Ok(())
+    }
+
     /// For the connection check: does the paired Frame answer at its last
     /// address with the certificate we paired with? Says why not.
     pub async fn check(&self, fingerprint: String) -> Result<(), CoreError> {
@@ -879,6 +896,8 @@ mod tests {
         clip.kind = "clip".into();
         assert_eq!(GallerySink::subdir(&clip), "clips");
         let replay = sink.staging(&host, &clip);
+        let screenshot = RemoteClip { kind: "screenshot".into(), name: "test.png".into(), ..clip.clone() };
+        assert_eq!(GallerySink::subdir(&screenshot), "screenshots");
         assert_ne!(recording, replay);
         clip.id = "../../a/b".into();
         let slash = sink.staging(&host, &clip);

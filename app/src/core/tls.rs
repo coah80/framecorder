@@ -50,7 +50,7 @@ impl PinnedVerifier {
         self.seen.lock().unwrap().clone()
     }
 
-    pub fn check(&self, cert: &[u8]) -> Result<(), Error> {
+    fn check(&self, cert: &[u8]) -> Result<(), Error> {
         let got = sha256_hex(cert);
         *self.seen.lock().unwrap() = Some(got.clone());
         match &self.expected {
@@ -114,17 +114,6 @@ pub fn client_config(verifier: Arc<PinnedVerifier>) -> rustls::ClientConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pinned_accepts_only_its_certificate() {
-        let cert = b"pretend this is DER";
-        let fp = sha256_hex(cert);
-        let v = PinnedVerifier::pinned(&fp);
-        assert!(v.check(cert).is_ok());
-        assert!(v.check(b"some other cert").is_err());
-        assert!(PinnedVerifier::pinned(&fp.to_ascii_uppercase()).check(cert).is_ok());
-        assert!(PinnedVerifier::pinned("").check(cert).is_err());
-    }
 
     #[test]
     fn fingerprints_get_normalized() {

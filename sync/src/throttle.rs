@@ -55,26 +55,25 @@ impl Throttle {
         Transfer(self)
     }
 
-    pub fn limited(&self) -> bool {
+    fn limited(&self) -> bool {
         self.limited.load(Ordering::Relaxed)
     }
 
-    /// Call before sending `bytes`. Sleeps as long as needed to keep all
-    /// transfers together under the game rate.
-    pub fn pace(&self, bytes: usize) {
+    fn pace_at(&self, bytes: usize, now: Instant) -> Duration {
         if !self.limited() || self.game_rate <= 0.0 {
-            return;
+            return Duration::ZERO;
         }
-        let wait = {
-            let mut next = self.next.lock().unwrap();
-            let now = Instant::now();
-            if *next + BURST < now {
-                *next = now;
-            }
-            let wait = next.saturating_duration_since(now + BURST);
-            *next += Duration::from_secs_f64(bytes as f64 / self.game_rate);
-            wait
-        };
+        let mut next = self.next.lock().unwrap();
+        if *next + BURST < now {
+            *next = now;
+        }
+        let wait = next.saturating_duration_since(now + BURST);
+        *next += Duration::from_secs_f64(bytes as f64 / self.game_rate);
+        wait
+    }
+
+    pub fn pace(&self, bytes: usize) {
+        let wait = self.pace_at(bytes, Instant::now());
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
@@ -113,47 +112,43 @@ mod tests {
 
     #[test]
     fn paces_to_the_game_rate_only_when_limited() {
+        let zero = Throttle::new(0.0);
+        let _zt = zero.start();
+        assert!(!zero.limited());
+        zero.run_checker(|| panic!("zero rate should return immediately"));
+
         let t = Throttle::new(1.0);
-        // not limited: no waiting
-        let start = Instant::now();
-        t.pace(10_000_000);
-        assert!(start.elapsed() < Duration::from_millis(50));
+        let now = Instant::now();
+        assert_eq!(t.pace_at(10_000_000, now), Duration::ZERO);
 
         let _transfer = t.start();
         assert!(t.limited());
-        let start = Instant::now();
-        // 1 MB/s: the burst allowance covers the first quarter second
-        // and the tenth send is scheduled for 0.9 s in
-        for _ in 0..10 {
-            t.pace(100_000);
-        }
-        let took = start.elapsed();
-        assert!(took >= Duration::from_millis(600) && took < Duration::from_millis(900), "{took:?}");
-    }
-
-    #[test]
-    fn zero_rate_never_limits() {
-        let t = Throttle::new(0.0);
-        let _transfer = t.start();
-        assert!(!t.limited());
+        *t.next.lock().unwrap() = now;
+        let total: Duration = (0..10).map(|_| t.pace_at(100_000, now)).sum();
+        assert_eq!(t.pace_at(100_000, now), Duration::from_millis(750));
+        assert!(total > Duration::ZERO);
     }
 
     #[test]
     fn checker_only_runs_during_transfers() {
         let t = Throttle::new(8.0);
         let checks = Arc::new(AtomicUsize::new(0));
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
         let (t2, c2) = (t.clone(), checks.clone());
         std::thread::spawn(move || {
             t2.run_checker(|| {
-                c2.fetch_add(1, Ordering::SeqCst);
+                let n = c2.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = done_tx.try_send(n);
                 false
             })
         });
-        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(checks.load(Ordering::SeqCst), 0);
         let transfer = t.start();
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while t.limited() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
         assert!(!t.limited(), "checker said no game");
         drop(transfer);
     }

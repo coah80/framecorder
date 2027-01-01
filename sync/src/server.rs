@@ -154,6 +154,7 @@ fn handle(req: &Request, w: &mut impl Write, state: &State) -> io::Result<bool> 
     };
 
     state.devices.touch(&device, req.header("X-Framecorder-App"));
+    let screenshots = req.header("X-Framecorder-Screenshots") == Some("1");
     match (req.method.as_str(), parts.as_slice()) {
         ("DELETE", ["pair"]) => {
             match state.devices.remove(&device) {
@@ -166,7 +167,9 @@ fn handle(req: &Request, w: &mut impl Write, state: &State) -> io::Result<bool> 
             Ok(true)
         }
         ("GET", ["clips"]) => {
-            let list: Vec<String> = state.library.list().iter().map(clip_json).collect();
+            let list: Vec<String> = state.library.list().iter()
+                .filter(|clip| screenshots || clip.kind != crate::library::Kind::Screenshot)
+                .map(clip_json).collect();
             write_json(w, 200, &format!("[{}]", list.join(",")), keep)?;
             Ok(true)
         }
@@ -179,6 +182,21 @@ fn handle(req: &Request, w: &mut impl Write, state: &State) -> io::Result<bool> 
             write_json(w, 200, &state.updates.status().to_string(), keep)?;
             Ok(true)
         }
+        ("POST", ["update", "channel"]) => {
+            let body = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default();
+            let Some(channel) = body["channel"].as_str().and_then(crate::channel::Channel::parse) else {
+                write_error(w, 400, "choose release or nightly", keep)?;
+                return Ok(true);
+            };
+            match state.updates.set_channel(channel.as_str()) {
+                Ok(()) => {
+                    let response = serde_json::json!({ "started": true, "channel": channel.as_str() });
+                    write_json(w, 202, &response.to_string(), keep)?;
+                }
+                Err(e) => write_error(w, 500, &e, keep)?,
+            }
+            Ok(true)
+        }
         ("POST", ["update"]) => {
             log::info!("{device} asked for an update");
             match state.updates.start() {
@@ -188,7 +206,7 @@ fn handle(req: &Request, w: &mut impl Write, state: &State) -> io::Result<bool> 
             Ok(true)
         }
         ("GET", ["events"]) => {
-            events(w, state, &device, req.bearer().unwrap_or(""))?;
+            events(w, state, &device, req.bearer().unwrap_or(""), screenshots)?;
             Ok(false)
         }
         ("GET", ["live"]) => {
@@ -436,7 +454,7 @@ fn send_file(
     };
 
     let mut headers = vec![
-        ("Content-Type", "video/mp4".to_string()),
+        ("Content-Type", if clip.kind == crate::library::Kind::Screenshot { "image/png" } else { "video/mp4" }.into()),
         ("Content-Length", len.to_string()),
         ("Accept-Ranges", "bytes".into()),
         ("ETag", tag),
@@ -497,8 +515,8 @@ fn delete(w: &mut impl Write, state: &State, id: &str, keep: bool) -> io::Result
     w.flush()
 }
 
-fn events(w: &mut impl Write, state: &State, device: &str, token: &str) -> io::Result<()> {
-    let rx = state.hub.subscribe(device);
+fn events(w: &mut impl Write, state: &State, device: &str, token: &str, screenshots: bool) -> io::Result<()> {
+    let rx = state.hub.subscribe(device, screenshots);
     let _connected = state.devices.connected(device);
     write_head(
         w,
@@ -612,6 +630,18 @@ mod tests {
     }
 
     #[test]
+    fn only_paired_devices_can_request_a_known_update_channel() {
+        let (_dir, state) = setup();
+        let mut req = request("POST", "/update/channel", json!({"channel":"other"}), None);
+        assert_eq!(response(&state, &req).0, 400);
+        req.body = b"{".to_vec();
+        assert_eq!(response(&state, &req).0, 400);
+        req.headers.clear();
+        req.body = json!({"channel":"nightly"}).to_string().into_bytes();
+        assert_eq!(response(&state, &req).0, 401);
+    }
+
+    #[test]
     fn live_requires_pairing_and_an_available_tab() {
         let (_dir, state) = setup();
         let mut req = request("GET", "/live", Value::Null, None);
@@ -624,6 +654,33 @@ mod tests {
         assert!(!state.paths.state.join("live.sock").exists());
         assert_eq!(response(&state, &request("GET", "/remote", Value::Null, None)).1["live_viewers"], 0);
         assert_eq!(response(&state, &request("POST", "/live", Value::Null, None)).0, 405);
+    }
+
+    #[test]
+    fn screenshot_listings_require_opt_in_and_downloads_resume_as_png() {
+        let (_dir, state) = setup();
+        let png = include_bytes!("../../assets/icons/128x128.png");
+        std::fs::create_dir(&state.paths.screenshots).unwrap();
+        std::fs::write(state.paths.screenshots.join("x.png"), png).unwrap();
+        std::fs::write(state.paths.screenshots.join("x.png.part"), png).unwrap();
+        std::fs::write(state.paths.videos.join("x.png"), png).unwrap();
+        state.library.rescan();
+        assert!(state.library.remove(&state.paths.screenshots.join("x.mp4")).is_none());
+        let mut req = request("GET", "/clips", Value::Null, Some("desktop/0.2.1"));
+        assert_eq!(response(&state, &req), (200, json!([])));
+        req.headers.push(("X-Framecorder-Screenshots".into(), "1".into()));
+        let (_, list) = response(&state, &req);
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["kind"], "screenshot");
+        assert_eq!(list[0]["id"], "s-x");
+        req.path = "/clips/s-x/file".into();
+        req.headers.push(("Range".into(), "bytes=8-15".into()));
+        let mut bytes = Vec::new();
+        handle(&req, &mut bytes, &state).unwrap();
+        let (head, data) = bytes.split_at(bytes.len() - 8);
+        let head = std::str::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Type: image/png"));
+        assert_eq!(data, &png[8..16]);
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub fn segmented(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, 
     let w = (track.w - 8.0) / options.len() as f32;
     for (i, &(text, action, selected)) in options.iter().enumerate() {
         let seg = Rect::new(track.x + 4.0 + i as f32 * w, track.y + 4.0, w, track.h - 8.0);
+        let locked = locked || (!m.unlocked && action == Action::Resolution(Resolution::R1440));
+        let alpha = if locked { 0.4 } else { 1.0 };
         let hovered = !locked && m.over(seg);
         if selected {
             c.fill_rrect(seg, 11.0, MAUVE, alpha);
@@ -110,6 +112,43 @@ pub fn dropdown(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, r
 /// Where a dropdown in row `r` draws its field.
 pub fn dropdown_field(r: Rect) -> Rect {
     Rect::new(r.x, r.y + 46.0, r.w, 52.0)
+}
+
+pub fn dropdown_row_field(r: Rect) -> Rect {
+    Rect::new(r.x + r.w - 210.0 - 18.0, r.y + (r.h - 44.0) / 2.0, 210.0, 44.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown_row(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    m: &Model,
+    hits: &mut Vec<Hit>,
+    r: Rect,
+    name: &str,
+    value: &str,
+    action: Action,
+    open: bool,
+    locked: bool,
+) {
+    let alpha = if locked { 0.4 } else { 1.0 };
+    let lit = !locked && (open || m.over(r));
+    c.fill_rrect(r, 16.0, SURFACE0, 0.40 * alpha);
+    c.stroke_rrect(r, 16.0, 1.5, if lit { MAUVE } else { SURFACE1 }, if lit { 0.6 } else { 0.5 } * alpha);
+    let middle = r.y + r.h / 2.0;
+    c.text(f, Face::BodyMedium, 20.0, r.x + 24.0, middle + 7.0, name, TEXT, alpha);
+    let field = dropdown_row_field(r);
+    let cy = field.y + field.h / 2.0;
+    c.fill_rrect(field, 12.0, BASE, 0.70 * alpha);
+    c.stroke_rrect(field, 12.0, 1.5, if lit { MAUVE } else { SURFACE1 }, if lit { 0.6 } else { 0.5 } * alpha);
+    c.text(f, Face::BodyMedium, 18.0, field.x + 18.0, cy + 6.5, value, TEXT, alpha);
+    let (x, s) = (field.x + field.w - 28.0, if open { -1.0 } else { 1.0 });
+    let color = if lit { MAUVE } else { SUBTEXT0 };
+    c.line(x - 7.0, cy - 3.5 * s, x, cy + 3.5 * s, 2.5, color, alpha);
+    c.line(x, cy + 3.5 * s, x + 7.0, cy - 3.5 * s, 2.5, color, alpha);
+    if !locked {
+        hits.push(Hit { rect: r, action });
+    }
 }
 
 /// The open list of a dropdown, drawn over everything else: under its field,

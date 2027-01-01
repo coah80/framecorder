@@ -73,10 +73,10 @@ class Notifier(private val context: Context, private val prefs: Prefs) {
         } else if (transfer != null) {
             val frame = frames.firstOrNull { it.fingerprint == transfer.fingerprint }?.name ?: "your frame"
             val files = transfer.finished + 1 + transfer.queued
-            val what = if (transfer.id.startsWith("r")) "a recording" else "a clip"
+            val what = com.framecorder.app.ui.common.incoming(transfer.id)
             val bytes = "${size(transfer.done)} of ${size(transfer.total)}" + if (transfer.bytesPerSecond > 0) " · ${rate(transfer.bytesPerSecond)}" else ""
             builder
-                .setContentTitle(if (files > 1) "getting $files videos from $frame" else "getting $what from $frame")
+                .setContentTitle(if (files > 1) "getting $files files from $frame" else "getting $what from $frame")
                 .setContentText(if (files > 1) "${transfer.finished + 1} of $files · $bytes" else bytes)
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             val done = (transfer.fraction * PER_FILE).toInt()
@@ -119,7 +119,7 @@ class Notifier(private val context: Context, private val prefs: Prefs) {
     /** One per clip that lands, with its picture, share and open. */
     fun clipArrived(clip: Clip, from: String?, gallery: MediaGallery) {
         if (!canPost() || !prefs.clipNotes.value) return
-        val what = if (clip.kind == "clip") "clip" else "recording"
+        val what = clip.kind
         val share = Intent.createChooser(sendIntent(listOf(shareUri(context, gallery, clip) to clip.name), title = clip.name), "share $what")
         val sharePending = PendingIntent.getActivity(context, clip.key.hashCode() + 1, share, PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(context, CLIPS)

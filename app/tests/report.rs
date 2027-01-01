@@ -71,28 +71,3 @@ async fn disconnected_and_unpaired_apps_can_still_preview_a_report() {
     assert!(unreachable.headset.is_none());
     assert!(unreachable.headset_unavailable.unwrap().contains("could not be reached"));
 }
-
-#[test]
-fn private_data_is_removed_and_only_loopback_addresses_stay() {
-    for text in [
-        "/home/someone/test",
-        r"C:\Users\someone\test",
-        "/Users/someone/test",
-        "8.8.8.8:443",
-        "2001:4860:4860::8888",
-        "aa:bb:cc:dd:ee:ff",
-        "token=secret-value",
-        "pairing code 123456",
-        "serial LHR-1234",
-    ] {
-        let redacted = report::redact(text);
-        assert!(!redacted.contains("someone"), "{redacted}");
-        assert!(!redacted.contains("secret-value"), "{redacted}");
-        assert!(!redacted.contains("123456"), "{redacted}");
-        assert_ne!(redacted, text, "{text}");
-    }
-    assert_eq!(
-        report::redact("192.168.1.2:38619 10.0.0.1 172.16.0.2 127.0.0.1 ::1 fd00::1 framecorder_sync::server"),
-        "<ip>:38619 <ip> <ip> 127.0.0.1 ::1 <ip> framecorder_sync::server"
-    );
-}

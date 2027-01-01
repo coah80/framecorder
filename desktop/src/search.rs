@@ -22,7 +22,12 @@ pub fn hit(clip: &Clip, query: &str, today: NaiveDate) -> bool {
 /// 2026"), its kind and its name
 fn words(clip: &Clip, today: NaiveDate) -> String {
     let t = format::local(clip.created);
-    let kind = if clip.is_clip { "clip" } else { "recording" };
+    let kind = match clip.kind.as_str() {
+        "clip" => "clip clips video",
+        "recording" => "recording recordings video",
+        "screenshot" => "screenshot screenshots photo image",
+        other => other,
+    };
     format!(
         "{} {} {} {} {} {} {}",
         format::time(clip.created),
@@ -49,7 +54,7 @@ mod tests {
             key: "demo/1".into(),
             host: "demo".into(),
             name: "2026-09-29_15-42-10.mp4".into(),
-            is_clip,
+            kind: if is_clip { "clip" } else { "recording" }.into(),
             size: 1,
             created: created.timestamp(),
             duration_s: None,
@@ -64,22 +69,23 @@ mod tests {
         let (c, today) = clip(true);
         for q in [
             "", "yesterday", "YESTERDAY", "tue", "tuesday", "29 sep", "sep 29", "september 2026", "3:42", "3:42 pm",
-            "3:42pm", "3pm", "15:42", "pm", "clip", "09-29_15", "15 42 10", "yesterday 3:42", "tue pm clip",
+            "3:42pm", "3pm", "15:42", "pm", "clip", "09-29_15", "15 42 10", "yesterday 3:42", "tue pm clip", "clips", "video",
         ] {
             assert!(hit(&c, q, today), "{q:?} should find it");
         }
         for q in ["today", "monday", "4:42", "am", "recording", "yesterday 4pm", "oct"] {
             assert!(!hit(&c, q, today), "{q:?} shouldn't find it");
         }
-    }
-
-    #[test]
-    fn kind_and_relative_day_follow_the_clip() {
-        let (c, today) = clip(false);
-        assert!(hit(&c, "recording", today));
-        assert!(!hit(&c, "clip", today));
-        // the same clip, seen on its own day
-        assert!(hit(&c, "today", NaiveDate::from_ymd_opt(2026, 9, 29).unwrap()));
-        assert!(hit(&c, "tue 29 sep", NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
+        let (rec, _) = clip(false);
+        assert!(hit(&rec, "recording", today));
+        assert!(hit(&rec, "recordings video", today));
+        assert!(!hit(&rec, "clip", today));
+        assert!(hit(&rec, "today", NaiveDate::from_ymd_opt(2026, 9, 29).unwrap()));
+        assert!(hit(&rec, "tue 29 sep", NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
+        let shot = Clip { kind: "screenshot".into(), name: "shot.PNG".into(), ..rec };
+        for query in ["screenshots", "photo", "png", "tue image PNG"] {
+            assert!(hit(&shot, query, today));
+        }
+        assert!(!hit(&shot, "photo video", today));
     }
 }

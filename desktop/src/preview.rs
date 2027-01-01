@@ -134,29 +134,21 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// the ffmpeg line hands over whole frames of the size the page draws, and
-    /// a tall stream comes centered with see-through sides, not stretched
     #[test]
     fn frames_arrive_at_the_pages_size_whatever_the_streams_shape() {
         let dir = std::env::temp_dir().join(format!("framecorder-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tall = dir.join("tall.ts");
-        let made = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "color=c=white:size=90x160:rate=10", "-t", "1", "-c:v", "libx264"])
-            .args(["-preset", "ultrafast", "-pix_fmt", "yuv420p", "-f", "mpegts"])
-            .arg(&tall)
-            .status()
-            .expect("ffmpeg makes the fixture");
-        assert!(made.success());
+        std::fs::write(&tall, include_bytes!("testdata/red.ts")).unwrap();
         let (tx, rx) = mpsc::channel();
         let decoder = Decoder::start(tall.to_str().unwrap(), SMALL, move |f| tx.send(f).is_ok()).unwrap();
         let frame = rx.recv_timeout(Duration::from_secs(20)).expect("a frame within 20 s");
         let bytes = frame.as_bytes(0).unwrap();
         assert_eq!(bytes.len(), (WIDTH * HEIGHT * 4) as usize);
         let px = |x: u32, y: u32| &bytes[((y * WIDTH + x) * 4) as usize..][..4];
-        // the middle shows the white picture, the sides are see-through padding
-        assert_eq!(px(WIDTH / 2, HEIGHT / 2)[3], 255);
-        assert!(px(WIDTH / 2, HEIGHT / 2)[0] > 200);
+        let mid = px(WIDTH / 2, HEIGHT / 2);
+        assert!(mid[0] < 40 && mid[1] < 40 && mid[2] > 200 && mid[3] == 255, "{mid:?}");
         assert_eq!(px(10, HEIGHT / 2)[3], 0);
         assert_eq!(px(WIDTH - 10, HEIGHT / 2)[3], 0);
         drop(decoder);

@@ -25,7 +25,9 @@ mod tests {
 
     #[test]
     fn measures_a_real_directory_and_not_a_missing_one() {
-        assert!(free_at(Path::new("/")).is_some());
+        assert!(free_for_recordings(Path::new("/")).is_some());
+        let nested = std::env::temp_dir().join("framecorder-nonexistent-sub/a/b");
+        assert!(free_for_recordings(&nested).is_some());
         assert_eq!(free_at(Path::new("/definitely/not/here")), None);
     }
 }

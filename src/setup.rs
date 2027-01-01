@@ -7,6 +7,12 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
+#[path = "channel.rs"]
+mod channel;
+use crate::signed::current_version;
+pub use channel::Channel;
+use channel::SOURCE;
+
 /// The release's files, packed next to the installer.
 const PAYLOAD: &str = "payload.tar";
 const PROGRAMS: [&str; 4] = ["framecorder", "framecorder-ui", "framecorder-sync", "framecorder-setup"];
@@ -17,7 +23,7 @@ const RELEASE_URL: &str = "https://framecorder.coah80.com/dl/framecorder-arm64.t
 /// Where it was installed from, when that's not the releases (the dev
 /// builds): the folder the installer downloaded from. Updates come from
 /// there too. Installing from the normal place takes it away again.
-const SOURCE: &str = ".local/share/framecorder/source";
+const NIGHTLY_DIR: &str = "https://github.com/coah80/framecorder/releases/download/dev-build";
 /// What runs `--update` every few hours.
 const UPDATE_TIMER: &str = "framecorder-update.timer";
 /// The checksum of the release that's installed, under the home folder.
@@ -95,6 +101,41 @@ pub fn set_autostart(on: bool) -> bool {
     quiet("systemctl", &["--user", if on { "enable" } else { "disable" }, "framecorder-ui.service"])
 }
 
+pub fn channel() -> Channel {
+    home().ok().and_then(|h| Channel::read(&h).ok()).unwrap_or(Channel::Release)
+}
+
+fn installed_channel() -> Channel {
+    if crate::signed::nightly_id().is_some() { Channel::Nightly } else { Channel::Release }
+}
+
+pub fn set_channel(ch: Channel, apply: bool) -> Result<()> {
+    let path = home()?.join(SOURCE);
+    match ch {
+        Channel::Nightly => {
+            std::fs::create_dir_all(path.parent().context("missing update folder")?)?;
+            let staged = path.with_extension(format!("tmp-{}", std::process::id()));
+            std::fs::write(&staged, format!("{NIGHTLY_DIR}\n"))?;
+            std::fs::rename(staged, path)?;
+        }
+        Channel::Release => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        },
+    }
+    if apply {
+        use_user_manager();
+        if !start_update() {
+            bail!("channel saved but the update couldn't start");
+        }
+    }
+    Ok(())
+}
+
+fn start_update() -> bool {
+    quiet("systemctl", &["--user", "start", "--no-block", "framecorder-update.service"])
+}
+
 /// Whether framecorder updates itself every few hours.
 pub fn auto_update() -> bool {
     quiet("systemctl", &["--user", "is-enabled", "--quiet", UPDATE_TIMER])
@@ -108,8 +149,7 @@ pub fn set_auto_update(on: bool) -> bool {
     }
     // a restarted timer forgets when it last ran and never comes due again
     // (it counts from that), so it checks now and counts from there
-    quiet("systemctl", &["--user", "enable", "--now", UPDATE_TIMER])
-        && quiet("systemctl", &["--user", "start", "--no-block", "framecorder-update.service"])
+    quiet("systemctl", &["--user", "enable", "--now", UPDATE_TIMER]) && start_update()
 }
 
 /// Where the recorder gets installed.
@@ -313,6 +353,7 @@ pub fn unlock() -> Result<()> {
 }
 
 struct Latest {
+    channel: Channel,
     url: String,
     sum: String,
     version: String,
@@ -320,12 +361,15 @@ struct Latest {
 
 const RELEASE_FILE: &str = "framecorder-arm64.tar.gz";
 
-fn ours(listed: &str, signature: &str, keys: &[[u8; 32]], current: &str) -> Result<crate::signed::Listing> {
+fn ours(listed: &str, signature: &str, keys: &[[u8; 32]], current: &str, installed: Channel, target: Channel) -> Result<crate::signed::Listing> {
     let listing = crate::signed::verify(listed, signature, keys).context("the release isn't signed by framecorder, not installing it")?;
     if listing.name != RELEASE_FILE {
         bail!("the release is signed, but as {}, not installing it", listing.name);
     }
-    if !crate::signed::at_least(&listing.version, current) {
+    if (target == Channel::Nightly) != crate::signed::nightly_date(&listing.version).is_some() {
+        bail!("the signed build is for a different update channel");
+    }
+    if installed == target && !crate::signed::at_least(&listing.version, current) {
         bail!("the release on offer is {}, older than this one, not installing it", listing.version);
     }
     Ok(listing)
@@ -333,12 +377,16 @@ fn ours(listed: &str, signature: &str, keys: &[[u8; 32]], current: &str) -> Resu
 
 fn latest(home: &Path) -> Result<Latest> {
     // FRAMECORDER_URL points it at another release, for testing one.
-    let source = std::fs::read_to_string(home.join(SOURCE)).ok().map(|s| format!("{}/framecorder-arm64.tar.gz", s.trim()));
+    let source = std::fs::read_to_string(home.join(SOURCE)).unwrap_or_default();
+    let channel = Channel::from_source(&source);
+    let source = (!source.trim().is_empty()).then(|| format!("{}/{RELEASE_FILE}", source.trim()));
     let url = std::env::var("FRAMECORDER_URL").ok().or(source).unwrap_or_else(|| RELEASE_URL.to_string());
     let listed = output("curl", &["-fsSL", &format!("{url}.sha256")]).context("checking for an update")?;
     let signature = output("curl", &["-fsSL", &format!("{url}.sig")]).context("the release has no signature, not installing it")?;
-    let crate::signed::Listing { sum, version, .. } = ours(&listed, &signature, &crate::signed::KEYS, env!("CARGO_PKG_VERSION"))?;
-    Ok(Latest { url, sum, version })
+    let crate::signed::Listing { sum, version, .. } = ours(
+        &listed, &signature, &crate::signed::KEYS, &current_version(), installed_channel(), channel,
+    )?;
+    Ok(Latest { url, sum, version, channel })
 }
 
 /// Whether there's an update, as JSON for framecorder-sync to hand the apps:
@@ -349,7 +397,8 @@ pub fn check() -> Result<String> {
     let latest = latest(&home)?;
     let installed = std::fs::read_to_string(home.join(INSTALLED)).ok().map(|s| s.trim().to_string());
     Ok(serde_json::json!({
-        "installed": env!("CARGO_PKG_VERSION"),
+        "installed": current_version(),
+        "channel": latest.channel.as_str(),
         "latest": latest.version,
         "available": installed.as_deref() != Some(latest.sum.as_str()),
     })
@@ -456,14 +505,25 @@ mod tests {
             let signature: String = pair.sign(&[b"framecorder release v1\n", listed.as_bytes()].concat()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
             (listed, signature)
         };
+        let nightly = "0.2.1-nightly.20261218.ba6d571";
+        let (listed, signature) = signed(RELEASE_FILE, nightly);
+        assert!(ours(&listed, &signature, &keys, "0.3.0", Channel::Release, Channel::Nightly).is_ok());
+        assert!(ours(&listed, "", &keys, "0.3.0", Channel::Release, Channel::Nightly).is_err());
+        assert!(ours(&listed, &signature, &keys, "0.2.1-nightly.20261219.1234567", Channel::Nightly, Channel::Nightly).is_err());
+        let (listed, signature) = signed(RELEASE_FILE, "0.2.0");
+        assert!(ours(&listed, &signature, &keys, nightly, Channel::Nightly, Channel::Release).is_ok());
+        assert!(ours(&listed, &signature, &keys, "0.3.0", Channel::Release, Channel::Nightly).is_err());
+        let release = |listed: &str, signature: &str, keys: &[[u8; 32]]| {
+            ours(listed, signature, keys, "0.2.0", Channel::Release, Channel::Release)
+        };
         let (listed, signature) = signed(RELEASE_FILE, "0.2.1");
-        assert_eq!(ours(&listed, &signature, &keys, "0.2.0").unwrap().sum, "ab".repeat(32));
-        assert!(ours(&listed, "", &keys, "0.2.0").is_err());
-        assert!(ours(&listed, &signature, &crate::signed::KEYS, "0.2.0").is_err());
+        assert_eq!(release(&listed, &signature, &keys).unwrap().sum, "ab".repeat(32));
+        assert!(release(&listed, "", &keys).is_err());
+        assert!(release(&listed, &signature, &crate::signed::KEYS).is_err());
         let (listed, signature) = signed("framecorder-setup.exe", "0.2.1");
-        assert!(ours(&listed, &signature, &keys, "0.2.0").is_err());
+        assert!(release(&listed, &signature, &keys).is_err());
         let (listed, signature) = signed(RELEASE_FILE, "0.1.4");
-        assert!(ours(&listed, &signature, &keys, "0.2.0").is_err());
+        assert!(release(&listed, &signature, &keys).is_err());
     }
 
     #[test]

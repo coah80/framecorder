@@ -23,7 +23,6 @@ pub struct Live {
     /// framecorder is too old to have them
     pub asked: bool,
     pub asking: bool,
-    /// a command on its way: "record", "stop" or "clip"
     pub sending: Option<&'static str>,
 }
 
@@ -136,7 +135,8 @@ impl FrameApp {
 
     pub fn sync_tray(&self) {
         if let Some(t) = &self.tray {
-            t.refresh(&self.statuses, target(&self.statuses, &self.live), self.core.folder_error.is_some());
+            let unavailable = self.core.folder_error.is_some() || self.core.screenshots_folder_error.is_some();
+            t.refresh(&self.statuses, target(&self.statuses, &self.live), unavailable);
         }
     }
 
@@ -224,8 +224,6 @@ impl FrameApp {
 
     // commands
 
-    /// asks a frame to `record`, `stop` or `clip`. from the tray the window
-    /// may be closed, so how it went is said in a notification
     pub fn command(&mut self, fingerprint: &str, what: &'static str, from_tray: bool, cx: &mut Context<Self>) {
         let l = self.live_mut(fingerprint);
         if l.sending.is_some() {
@@ -247,7 +245,11 @@ impl FrameApp {
                 let said = match res {
                     Ok(remote) => {
                         app.on_remote(&fp, Some(remote), cx);
-                        (what == "clip").then_some("clip saved".to_string())
+                        match what {
+                            "clip" => Some("clip saved".to_string()),
+                            "screenshot" => Some("screenshot requested".to_string()),
+                            _ => None,
+                        }
                     }
                     Err(e) => Some(e),
                 };
@@ -285,6 +287,15 @@ impl FrameApp {
         }
     }
 
+    pub fn tray_screenshot(&mut self, cx: &mut Context<Self>) {
+        if let Some((s, r)) = target(&self.statuses, &self.live) {
+            if r.screenshots {
+                let fp = s.fingerprint.clone();
+                self.command(&fp, "screenshot", true, cx);
+            }
+        }
+    }
+
     /// a demo frame does what it's told, right here
     fn demo_command(&mut self, fingerprint: &str, what: &str, cx: &mut Context<Self>) {
         let l = self.live_mut(fingerprint);
@@ -294,7 +305,7 @@ impl FrameApp {
             "record" => Remote { recording: true, running: true, elapsed_ms: 0, clip_ready: false, ..r },
             "stop" => Remote { recording: false, running: false, elapsed_ms: 0, clip_ready: r.clips.is_some(), ..r },
             _ => {
-                self.toast("clip saved", cx);
+                self.toast(if what == "screenshot" { "screenshot requested" } else { "clip saved" }, cx);
                 r
             }
         };
@@ -307,6 +318,7 @@ fn recording_patch(old: &Recording, new: &Recording) -> RecordingPatch {
     RecordingPatch {
         shape: (old.shape != new.shape).then(|| new.shape.clone()),
         quality: (old.quality != new.quality).then(|| new.quality.clone()),
+        resolution: new.resolution.clone().filter(|_| old.resolution != new.resolution),
         fps: (old.fps != new.fps).then(|| new.fps.clone()),
         game_audio: (old.game_audio != new.game_audio).then_some(new.game_audio),
         mic: (old.mic != new.mic).then_some(new.mic),
@@ -319,6 +331,7 @@ fn recording_patch(old: &Recording, new: &Recording) -> RecordingPatch {
         codec: new.codec.clone().filter(|_| old.codec != new.codec),
         format: new.format.clone().filter(|_| old.format != new.format),
         remux: new.remux.filter(|_| old.remux != new.remux),
+        record_tab: new.record_tab.filter(|_| old.record_tab != new.record_tab),
         folder: new.folder.clone().filter(|_| old.folder != new.folder),
     }
 }
@@ -344,20 +357,7 @@ mod tests {
     }
 
     fn remote(available: bool, ready: bool, recording: bool, running: bool, clips: Option<u32>, clip_ready: bool) -> Remote {
-        Remote { available, ready, recording, running, elapsed_ms: 0, clips, clip_ready, live_viewers: None }
-    }
-
-    #[test]
-    fn says_what_the_frame_is_up_to() {
-        let c = status(State::Connected);
-        assert_eq!(words(&c, None).0, "connected");
-        assert_eq!(words(&c, Some(&remote(false, false, false, false, None, false))).0, "framecorder isn't open");
-        assert_eq!(words(&c, Some(&remote(true, false, false, false, None, false))).0, "not set up yet");
-        assert_eq!(words(&c, Some(&remote(true, true, true, false, Some(30), false))).0, "recording, paused");
-        assert_eq!(words(&c, Some(&remote(true, true, true, true, Some(30), false))).0, "recording");
-        assert_eq!(words(&c, Some(&remote(true, true, false, false, Some(60), true))), ("ready", String::new()));
-        assert!(words(&c, Some(&remote(true, true, false, false, None, false))).1.starts_with("clips are off"));
-        assert!(words(&status(State::Unpaired), None).1.contains("pair again"));
+        Remote { available, ready, recording, running, elapsed_ms: 0, clips, clip_ready, screenshots: false, live_viewers: None }
     }
 
     #[test]

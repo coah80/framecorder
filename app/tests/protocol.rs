@@ -42,12 +42,38 @@ async fn identity_partial_settings_and_unpair_use_the_wire_contract() {
     assert!(requests[6].line.starts_with("DELETE /pair "));
 }
 
+#[tokio::test]
+async fn update_channels_are_optional_and_switch_over_the_paired_connection() {
+    let (addr, fp, rx, task) = support::server(vec![
+        (200, "application/json", json!({"installed":"0.2.1","available":false}).to_string()),
+        (202, "application/json", json!({"started":true,"channel":"nightly"}).to_string()),
+        (200, "application/json", json!({"installed":"0.2.1","available":true,"channel":"nightly","updating":true}).to_string()),
+    ]);
+    let client = Client::pinned(&addr, &fp, "desktop/test").unwrap().with_token("token");
+    assert_eq!(client.update_status().await.unwrap().unwrap().channel, None);
+    client.set_update_channel("nightly").await.unwrap();
+    let status = client.update_status().await.unwrap().unwrap();
+    assert_eq!(status.channel.as_deref(), Some("nightly"));
+    assert!(status.updating);
+    task.join().unwrap();
+    let req = rx.try_iter().nth(1).unwrap();
+    assert!(req.line.starts_with("POST /update/channel "));
+    assert!(req.headers.iter().any(|h| h == "authorization: bearer token"));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&req.body).unwrap(), json!({"channel":"nightly"}));
+}
+
 #[test]
 fn older_recording_settings_keep_unknown_capabilities_optional() {
     let old = r#"{"shape":"wide","quality":"standard","fps":"auto","game_audio":true,"mic":true,"clips":false,"clip":30}"#;
     let recording: Recording = serde_json::from_str(old).unwrap();
     assert_eq!(recording.eye, None);
     assert_eq!(recording.panels, None);
+    for eye in ["left", "right", "both", "future"] {
+        let value = json!({"shape":"wide", "quality":"high", "fps":"auto",
+            "game_audio":true, "mic":true, "clips":true, "clip":30, "eye":eye});
+        let recording: Recording = serde_json::from_value(value).unwrap();
+        assert_eq!(recording.eye.as_deref(), Some(eye));
+    }
 }
 
 struct Quiet;
@@ -142,7 +168,7 @@ impl framecorder_app_lib::core::engine::Listener for UpdateEvents {
     fn synced(&self, _: &framecorder_app_lib::core::store::Entry) {}
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn failed_update_check_retries_the_requested_update_promptly() {
     use framecorder_app_lib::core::{
         engine::{DirSink, Engine},
@@ -150,15 +176,26 @@ async fn failed_update_check_retries_the_requested_update_promptly() {
     };
     use std::sync::Arc;
     let hello = json!({"name":"frame","version":1,"fingerprint":"unused"}).to_string();
-    let (addr, fp, requests, task) = support::server(vec![
-        (200, "application/json", hello.clone()),
-        (204, "application/json", String::new()),
-        (200, "application/json", hello),
-        (200, "text/event-stream", ": keepalive\n\n".into()),
-        (200, "application/json", "[]".into()),
-        (502, "application/json", r#"{"error":"release check failed"}"#.into()),
-        (200, "application/json", r#"{"installed":"0.2.0","latest":null,"available":false,"updating":false}"#.into()),
-    ]);
+    let (saw_tx, saw_rx) = tokio::sync::oneshot::channel();
+    let mut saw_tx = Some(saw_tx);
+    let (addr, fp, requests, task) = support::server_with_hook(
+        vec![
+            (200, "application/json", hello.clone()),
+            (204, "application/json", String::new()),
+            (200, "application/json", hello),
+            (200, "text/event-stream", ": keepalive\n\n".into()),
+            (200, "application/json", "[]".into()),
+            (502, "application/json", r#"{"error":"release check failed"}"#.into()),
+            (200, "application/json", r#"{"installed":"0.2.0","latest":null,"available":false,"updating":false}"#.into()),
+        ],
+        move |line| {
+            if line.starts_with("GET /update ") {
+                if let Some(tx) = saw_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        },
+    );
     let dir = tempfile::tempdir().unwrap();
     Hosts::load(dir.path())
         .upsert(Host {
@@ -181,6 +218,11 @@ async fn failed_update_check_retries_the_requested_update_promptly() {
     );
     engine.start_update(&fp).await.unwrap();
     engine.start_all();
+    saw_rx.await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    tokio::time::resume();
     let result = tokio::time::timeout(std::time::Duration::from_secs(6), rx.recv()).await;
     engine.stop().await;
     if result.is_err() {

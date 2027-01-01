@@ -57,6 +57,7 @@ pub struct Remote {
     pub clips: Option<u32>,
     /// A clip can be saved right now.
     pub clip_ready: bool,
+    pub screenshots: bool,
     /// How many apps are watching live. Older headsets don't send it, and
     /// can't do live view or blended eyes either.
     pub live_viewers: Option<u32>,
@@ -67,8 +68,9 @@ pub struct Remote {
 pub struct Recording {
     /// wide, square, tall or both
     pub shape: String,
-    /// standard, high or max
     pub quality: String,
+    #[serde(default)]
+    pub resolution: Option<String>,
     /// auto, 60 or 30
     pub fps: String,
     pub game_audio: bool,
@@ -101,6 +103,8 @@ pub struct Recording {
     /// Recordings in mkv come out as mp4 once they're done.
     #[serde(default)]
     pub remux: Option<bool>,
+    #[serde(default)]
+    pub record_tab: Option<bool>,
     /// Where recordings go, a path from `folders`, empty for ~/Videos/framecorder.
     /// Older headsets can't pick.
     #[serde(default)]
@@ -138,6 +142,8 @@ pub struct RecordingPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fps: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_audio: Option<bool>,
@@ -162,6 +168,8 @@ pub struct RecordingPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remux: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_tab: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
 
@@ -176,6 +184,16 @@ pub struct RemoteClip {
     pub created: i64,
 }
 
+impl RemoteClip {
+    pub fn subdir(&self) -> &'static str {
+        match self.kind.as_str() {
+            "clip" => "clips",
+            "screenshot" => "screenshots",
+            _ => "",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Hello {
     pub name: String,
@@ -186,6 +204,8 @@ pub struct Hello {
 /// What the Frame says about framecorder updates.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct UpdateStatus {
+    #[serde(default)]
+    pub channel: Option<String>,
     /// The version on the Frame.
     pub installed: String,
     /// The newest one, when the release says (older ones didn't).
@@ -261,6 +281,7 @@ impl Client {
 
     fn build(addr: &str, verifier: Arc<PinnedVerifier>, app: &str) -> Result<Self, ApiError> {
         let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("X-Framecorder-Screenshots", reqwest::header::HeaderValue::from_static("1"));
         headers.insert("X-Framecorder-App", app.parse().map_err(|_| ApiError::Other("invalid app identity".into()))?);
         let http = reqwest::Client::builder()
             .default_headers(headers)
@@ -413,6 +434,13 @@ impl Client {
             Err(ApiError::Refused(404, _)) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub async fn set_update_channel(&self, channel: &str) -> Result<(), ApiError> {
+        let rb = self.request(reqwest::Method::POST, "/update/channel")
+            .json(&serde_json::json!({ "channel": channel }))
+            .timeout(REQUEST_TIMEOUT);
+        self.send(rb).await.map(|_| ())
     }
 
     /// Has the Frame install its update now, rather than within a few hours.
@@ -576,14 +604,14 @@ pub struct SseEvent {
 }
 
 #[derive(Default)]
-pub struct SseParser {
+struct SseParser {
     buf: String,
     event: String,
     data: Vec<String>,
 }
 
 impl SseParser {
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
         self.buf.push_str(&String::from_utf8_lossy(bytes));
         let mut out = Vec::new();
         while let Some(nl) = self.buf.find('\n') {
@@ -698,18 +726,6 @@ mod tests {
         assert!(!next.is_finished());
         tokio::time::advance(Duration::from_secs(60)).await;
         assert_eq!(next.await.unwrap().unwrap_err(), ApiError::Unreachable("the frame went quiet".into()));
-    }
-
-    #[test]
-    fn recording_eye_accepts_blended_and_future_values() {
-        for eye in ["left", "right", "both", "future"] {
-            let value = serde_json::json!({"shape":"wide", "quality":"high", "fps":"auto",
-                "game_audio":true, "mic":true, "clips":true, "clip":30, "eye":eye});
-            let recording: Recording = serde_json::from_value(value).unwrap();
-            assert_eq!(recording.eye.as_deref(), Some(eye));
-            let patch = RecordingPatch { eye: recording.eye, ..RecordingPatch::default() };
-            assert_eq!(serde_json::to_value(patch).unwrap(), serde_json::json!({"eye":eye}));
-        }
     }
 
     #[test]

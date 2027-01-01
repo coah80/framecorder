@@ -16,6 +16,7 @@ pub enum Command {
     Live,
     Stop,
     Clip,
+    Screenshot,
 }
 
 /// What phones see, written only when it changes.
@@ -91,6 +92,7 @@ impl Remote {
             "live" => Command::Live,
             "stop" => Command::Stop,
             "clip" => Command::Clip,
+            "screenshot" => Command::Screenshot,
             other => {
                 self.result = format!("don't know how to {other}");
                 return None;
@@ -115,6 +117,7 @@ impl Remote {
         let body = json!({
             "pid": std::process::id(),
             "ready": status.ready,
+            "screenshots": true,
             "live_viewers": status.live_viewers,
             "live_capture": status.live_capture,
             "panels": status.panels,

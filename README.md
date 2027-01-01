@@ -18,7 +18,7 @@ measured on a steam frame (snapdragon 8 gen 3, adreno 750), 1920x1080 hevc:
 
 ## how it works
 
-pixels never touch the cpu.
+video pixels go straight from the gpu to the hardware encoder.
 
 1. wait for the display's vblank, look at which buffer the vr compositor is scanning out to the panels
 2. import that buffer into vulkan as-is (zero copy, compressed ubwc tiling and all)
@@ -39,11 +39,15 @@ the long version, lens math and all, is in [docs/how-it-works.md](docs/how-it-wo
 
 `--source headset` records SteamVR's headset view instead, the picture Steam's own recorder saves (16:9 left eye only on the frame). steamvr only renders it while someone's recording it, so it costs the game about 0.45 ms of gpu per frame and a few reprojected frames. the panel source makes steamvr render nothing extra, so it's the default.
 
-the frame rate defaults to the panel's refresh rate (72 or 90), or half of it at 120/144, so every frame is evenly spaced. `--fps 60` forces 60, tho it'll judder a bit if the panel's at 72. if the headset holds at 95°C or trips its power limiter it drops to half that (and half the bitrate) until it cools down.
+pick 720p, 1080p (default) or 1440p under settings, video or in a paired app. for 16:9 and both eyes that's 1280×720, 1920×1080 or 2560×1440. vertical swaps the sides. square gives you 960, 1440 or 1920 pixels per side. steamvr's view tops out at 1080p. on the command line, use `--width` and `--height`.
+
+quality sets the video bitrate. low uses 10 Mbit/s (about 75 MB a minute), standard 20, high 40 (default) and max 80.
+
+the frame rate defaults to the panel's refresh rate (72 or 90), or half of it at 120/144, so every frame is evenly spaced. `--fps 60` forces 60, tho it'll judder a bit if the panel's at 72. if the headset starts thermally throttling, holds at 102°C or trips its power limiter it drops to half that (and half the bitrate) until it cools down.
 
 ## audio
 
-game audio is on by default, and the tab records the mic too (toggle it off in the tab, or `--mic` on the command line). the mic gets mixed into the main track so every player plays it, and while you talk the game drops under your voice, so a loud game never drowns you out. with split tracks on (the default, under audio in settings), the game and the mic also get a track each for editing (`--mic-track` on the command line). the frame mutes its own mic whenever the headset's off your head, so tests on the desk come out silent. plug in a usb mic or connect a bluetooth headset and a mic picker shows up under audio, so you can record from it instead of the frame's own (`--mic-source` on the command line). left alone, framecorder records whichever mic steamos uses, unless that's a bluetooth headset: recording its mic switches it to call mode, where the game plays at phone-call quality, so framecorder records the frame's own mic and leaves your earbuds on full-quality sound. pick the headset in the mic picker to record from it anyway.
+game audio is on by default, and the tab records the mic too (toggle it off in the tab, or `--mic` on the command line). the mic gets mixed into the main track so every player plays it, and while you talk the game drops under your voice, so a loud game never drowns you out. with split tracks on (the default, under audio in settings), the game and the mic also get a track each for editing (`--mic-track` on the command line). the frame mutes its own mic whenever the headset's off your head, so tests on the desk come out silent. plug in a usb mic, connect a bluetooth headset or add a virtual mic (like a soundboard) and a mic picker shows up under audio, so you can record from it instead of the frame's own (`--mic-source` on the command line). left alone, framecorder records whichever mic steamos uses, unless that's a bluetooth headset: recording its mic switches it to call mode, where the game plays at phone-call quality, so framecorder records the frame's own mic and leaves your earbuds on full-quality sound. pick the headset in the mic picker to record from it anyway.
 
 ## clips
 
@@ -51,7 +55,7 @@ clips are on by default (the switch is under the record button, the length is in
 
 framecorder keeps that much of the last few seconds in temporary segments on disk, with their locations in ram. it falls back to ram if it can't write the segments. then any of these saves it to `clips` in your recordings folder (`~/Videos/framecorder/clips` unless you picked a card or drive):
 
-- hold the left thumbstick down (to rebind it, "change in steamvr" under clips in settings)
+- hold the left thumbstick down. to rebind it, go to **Settings → Shortcuts → Change in SteamVR**
 - the clip button in the tab
 
 it's always on, no recording needed. a little note floats up in front of you and the controller buzzes when it's saved. the buffer is just the already encoded video, nothing gets re-encoded.
@@ -60,9 +64,23 @@ old segments are freed as the buffer moves on, once no clip being saved still ne
 
 on the command line: `framecorder --replay 30 --control`, then type `clip` (or `record <file>`, `stop-record`, `pause`, `resume`, `quit`).
 
+## screenshots
+
+press and hold the right thumbstick, or hit **Screenshot** in the tab or a paired app. to pick another button or combination of buttons, go to **Settings → Shortcuts → Change in SteamVR**. screenshots work even with clips off and during a recording.
+
+by default, if the framecorder tab is open, close it to take the shot. framecorder waits for the tab to fade out. turn on **Record this tab** under settings, general to include it and take the shot right away.
+
+each shot uses your video view and resolution. the frame saves a png in `screenshots` inside your recordings folder. open **screenshots** in the app's library to see them.
+
+on a computer, screenshots go in `screenshots` inside your video folder by default. choose a separate folder in **settings** or use **reset** to follow the video folder again. existing files stay where they are. if either folder goes missing, downloads pause until both are available.
+
+click a screenshot to open it. use the arrow keys to browse and ctrl+c (cmd+c on a mac) to copy the image or file. you can take a screenshot from the tray menu too. on android, screenshots go to `Pictures/framecorder`. tap one to open it, then tap the picture for full screen. pinch or double-tap to zoom.
+
+from the command line, run `framecorder --screenshot shot.png` with your usual video options, or send `screenshot shot.png` to a recorder running with `--control`.
+
 ## sync to your phone or computer
 
-`framecorder-sync` runs on the headset and hands finished clips and recordings to the framecorder app (windows, macos, linux, android) over wi-fi, as soon as they're saved. pair from the tab: settings, sync, "pair a device" shows a qr code and a code to type. it only syncs while the frame is on, on the same wi-fi, with framecorder running. it runs whenever the frame is on, even before steamvr starts, so the apps can find it. to turn it off: settings, general, "sync". updates leave it off, and the tab doesn't start it until you turn it back on. transfers go full speed, sending a file doesn't touch the gpu or the encoder. if you stream pc vr over the same wi-fi and it stutters during a sync, set `game_rate_mb` in `~/.config/framecorder/sync/settings.json` (8 is a good start). the desktop app's in `desktop/` (you can pick where it saves videos in settings), the android app in `android/`, the service in `sync/`, each with its own readme.
+`framecorder-sync` runs on the headset and hands finished clips, recordings and screenshots to the framecorder app (windows, macos, linux, android) over wi-fi, as soon as they're saved. pair from the tab: settings, sync, "pair a device" shows a qr code and a code to type. it only syncs while the frame is on, on the same wi-fi, with framecorder running. it runs whenever the frame is on, even before steamvr starts, so the apps can find it. to turn it off: settings, general, "sync". updates leave it off, and the tab doesn't start it until you turn it back on. transfers go full speed, sending a file doesn't touch the gpu or the encoder. if you stream pc vr over the same wi-fi and it stutters during a sync, set `game_rate_mb` in `~/.config/framecorder/sync/settings.json` (8 is a good start). the desktop app's in `desktop/` (you can pick where it saves videos and screenshots in settings), the android app in `android/`, the service in `sync/`, each with its own readme.
 
 on the old 0.1.x desktop app? it can't update itself, so download the new app once from [the site](https://framecorder.coah80.com/) and open or install it. your pairings and settings carry over, and the new app closes the old one for you.
 
@@ -82,7 +100,7 @@ on the desktop app, "live" in the sidebar. start it and it plays right there, an
 
 obs plays it like any other source, so record, stream or crop it from there. anything else that opens a url works the same (vlc, ffmpeg). on android, "live" in the app plays it on the phone. both apps go fullscreen with it (the button on the picture), with sound, so you can cast or airplay the screen to a tv. from a terminal, `framecorder-app live` prints the address and waits.
 
-a few things to know: the tab says when someone's watching. while the framecorder tab itself is on screen the stream holds its last frame, the same as recordings, so the controls never end up on it. a headset on an older framecorder doesn't have live yet, the app tells you to update it.
+a few things to know: the tab says when someone's watching. while the framecorder tab itself is on screen the stream holds its last frame, the same as recordings, so the controls never end up on it (unless "Record this tab" is on under settings, general). a headset on an older framecorder doesn't have live yet, the app tells you to update it.
 
 ## install
 
@@ -92,11 +110,15 @@ on the frame, in desktop mode, open konsole and run:
 curl -fsSL https://framecorder.coah80.com/install | sh
 ```
 
-(over ssh from a computer works too.) that gets the installer, a little terminal app built on [opentui](https://github.com/anomalyco/opentui) (`installer/`, about 30 MB since bun comes along), and runs it. clicking install checks that steamos has a user password (if not, set one in steam under settings → system → developer mode → settings → developer → user password, or right in the installer) and hands the terminal to sudo. it's not optional: reading the panels, which is what framecorder records, takes a permission only steamos can give, so without it nothing gets installed. then it downloads the latest release, puts everything in place, starts it, and unlocks the panels with that password. after that it updates itself: a timer (`framecorder-update.timer`) looks for a new release every 6 hours, swaps the files in, and the tab restarts into the new version once nothing's recording. it only takes a release signed with framecorder's own key, which isn't kept on github, so getting into the repo or the site isn't enough to put something on your headset. the desktop app checks its updates the same way. to turn that off: settings, general, "automatic updates". updates and the installer leave it off, and the update button in the apps still works. run the installer again to update right away (the desktop and android apps offer that too when a new version is out), or to remove framecorder. the script is `site/install`, the site workflow builds the installer with `installer/build.sh`.
+(over ssh from a computer works too.) that gets the installer, a little terminal app built on [opentui](https://github.com/anomalyco/opentui) (`installer/`, about 30 MB since bun comes along), and runs it. choose install. by default, sudo asks for your steamos password once to unlock the panels. if you don't have one, set it in the installer or in steam under settings → system → developer mode, then settings → developer → user password.
 
-if the panels ever end up locked anyway (the panel helper below got deleted, say), the tab doesn't just stop: it records steamvr's headset view (16:9, left eye, about 0.45 ms of the game's gpu a frame) and says so, until the installer's run again.
+prefer to handle that yourself? choose **skip, unlock manually**. framecorder installs without a password. choose done to get the command to run in konsole or over ssh on the frame. until you unlock the panels, the tab records steamvr's view (16:9, left eye, about 0.45 ms of the game's gpu a frame).
 
-unlocking puts the panel helper in place: `framecorder-grab`, a tiny program owned by root in `~/.local/lib/framecorder` with `cap_sys_admin` (reading another process's framebuffers needs it). it's the only part of framecorder with a permission, and it does one thing: turn a framebuffer into a dmabuf the recorder can read, passed over a socket (`src/grab.rs`). a permission lives on the file it's given to, and updates replace files, so it's not the recorder that holds it: updates never touch the helper and the panels stay unlocked.
+release is the default. to try daily builds from dev, change "build branch" to nightly in settings → general on the headset. switch it back to release anytime. you can also switch a connected frame from settings → frames on desktop or the frame tab on android. switching starts a headset update right away, even with automatic updates off. the desktop app has its own build branch under settings → this computer.
+
+framecorder updates itself. a timer (`framecorder-update.timer`) checks the selected channel every 6 hours, swaps the files in, and the tab restarts into the new version once nothing's recording. it only takes a release signed with framecorder's own key, which isn't kept on github, so getting into the repo or the site isn't enough to put something on your headset. the desktop app checks its updates the same way. to turn that off: settings, general, "automatic updates". updates and the installer leave it off, and the update button in the apps still works. run the installer again to update right away (the desktop and android apps offer that too when a new version is out), or to remove framecorder. the script is `site/install`, the site workflow builds the installer with `installer/build.sh`.
+
+unlocking puts the panel helper in place: `framecorder-grab`, a tiny program owned by root in `~/.local/lib/framecorder` with `cap_sys_admin` (reading another process's framebuffers needs it). it's the only part of framecorder with a permission, and it does one thing: turn a framebuffer into a dmabuf the recorder can read, passed over a socket (`src/grab.rs`). a permission lives on the file it's given to, and updates replace files, so it's not the recorder that holds it: automatic updates leave the helper alone. if the helper has changed, the installer asks for your password to update it.
 
 work happens on `dev`. `main` is what's released: the site deploys from it, and everything people download comes from its releases, so pushing to `dev` changes nothing for anyone. when it's time for a release, merge `dev` into `main`, bump the versions (`Cargo.toml`, `sync/Cargo.toml`, `app/Cargo.toml`, `desktop/Cargo.toml`), and make the release.
 
@@ -124,7 +146,7 @@ run the installer again and pick remove, or over ssh, `framecorder-ui --uninstal
 
 ## using it
 
-open the steamvr dashboard, there's a framecorder tab. the first screen is the record button, clips, and a list of what's set up (video, quality, audio, clips) with what's paired under it. tap a row or "settings" to change things, one section at a time. the chip next to the title says whether it's recording the panels or steamvr's view. videos are hevc, or h.264 for players and sites that can't take hevc (settings, video, codec). files are hybrid mp4, like obs's: if the headset dies mid-recording, everything up to the last couple of seconds is still there. mkv is under settings, files, with a switch to remux recordings to mp4 once they stop (clips stay mkv). hit record, then switch to another tab or close the menu and it starts. it pauses by itself whenever the framecorder tab is on screen, so the controls never end up in your video, just come back to it and hit stop. files go to `~/Videos/framecorder`, or to a `framecorder` folder on a microSD card or USB drive (settings, files, folder). if that drive is taken out, recording carries on into `~/Videos/framecorder` until it's back.
+open the steamvr dashboard, there's a framecorder tab. the first screen is the record button, clips, screenshots and a list of what's set up (video, quality, audio, clips) with what's paired under it. tap a row or "settings" to change things, one section at a time. the chip next to the title says whether it's recording the panels or steamvr's view. videos are hevc, or h.264 for players and sites that can't take hevc (settings, video, codec). files are hybrid mp4, like obs's: if the headset dies mid-recording, everything up to the last couple of seconds is still there. mkv is under settings, files, with a switch to remux recordings to mp4 once they stop (clips stay mkv). hit record and leave the tab. by default, recording starts when you leave and pauses when you come back to hit stop. turn on "Record this tab" under settings, general to start immediately and include the controls in recordings, clips, screenshots and live view. files go to `~/Videos/framecorder`, or to a `framecorder` folder on a microSD card or USB drive (settings, files, folder). if that drive is taken out, recording carries on into `~/Videos/framecorder` until it's back.
 
 (it goes by the tab and not the whole dashboard because on the frame the steam menu counts as open the whole time you're in home)
 
@@ -161,7 +183,7 @@ there's a discord for questions, ideas and complaints. the desktop and android a
 
 framecorder says one small thing about itself once a day, so we can see how many people use it, which versions are out there, and whether one of them is slow or leaking memory:
 
-- the tab on the headset: its version, roughly how long it's been installed (new today, under a week, under a month, under three months, longer), and what was made since the last time: how many recordings and clips, how many minutes of recording, how many times someone watched live or started a recording from an app, and how many bug reports were sent. plus how its settings stand: shape, eye, dominant eye, quality, frame rate, codec, format, clip length, whether clips, the mic, split tracks, the panels, start with steamvr and automatic updates are on, whether it saves to the headset or a card, and how many devices are paired (none, 1, 2, 3 or more). and what it costs the headset, in rough ranges: every 15 minutes while nothing records, how much memory and cpu the tab, the clips recorder and sync are using, how long each has been running, and whether a game was open; and for each recording, how close it kept to its frame rate, the recorder's cpu, memory and gpu time per frame, and the least memory the headset had left
+- the tab on the headset: its version, roughly how long it's been installed (new today, under a week, under a month, under three months, longer), and what was made since the last time: how many recordings and clips, how many minutes of recording, how many times someone watched live or started a recording from an app, and how many bug reports were sent. plus how its settings stand: shape, resolution, eye, dominant eye, quality, frame rate, codec, format, clip length, whether clips, the mic, split tracks, recording the tab, the panels, start with steamvr and automatic updates are on, whether it saves to the headset or a card, and how many devices are paired (none, 1, 2, 3 or more). and what it costs the headset, in rough ranges: every 15 minutes while nothing records, how much memory and cpu the tab, the clips recorder and sync are using, how long each has been running, and whether a game was open; for each recording, how close it kept to its frame rate, the recorder's cpu, memory and gpu time per frame, the least memory the headset had left, the peak cpu/gpu/video temperature range, and whether thermal or power back-off triggered; and the temperature range when os thermal throttling starts
 - the desktop and android apps: which app it is, its version, what it runs on (windows, macos, linux, android), roughly how long it's been installed, how many files it brought over since the last time and their size, how many headsets are paired, and a few of its own switches (background sync, notifications, grid or list and the processor type on desktop, the wallpaper switch and the android version on the phone). plus, in rough ranges, the app's memory and how long it had been open (noted every hour on desktop, at each launch on android), its cpu, and how many cores and how much memory the computer or phone has
 
 the service also counts which country a message came from and the hour it arrived, from the connection itself, and keeps only those two totals.

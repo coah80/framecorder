@@ -19,7 +19,7 @@ use std::time::Duration;
 use super::pairing::clients::Update;
 use super::pairing::{Device, Pairing, Presence};
 use super::paint::{Canvas, Rect, Rgb};
-use super::settings::{Codec, Dominant, Eye, Format, FrameRate, Quality, Settings, Shape};
+use super::settings::{Codec, Dominant, Eye, Format, FrameRate, Quality, Resolution, Settings, Shape};
 use super::text::{Face, Fonts};
 
 pub use onboarding::Step;
@@ -57,6 +57,7 @@ pub enum Section {
     Video,
     Audio,
     Clips,
+    Shortcuts,
     Files,
     Sync,
     General,
@@ -74,6 +75,7 @@ pub enum Screen {
 pub enum Action {
     Record,
     ClipNow,
+    Screenshot,
     /// Clips on or off.
     Clips,
     /// Opens settings on a section, or switches to it.
@@ -84,6 +86,7 @@ pub enum Action {
     Eye(Eye),
     /// Both eyes blended, with this one filling the middle.
     Blended(Dominant),
+    Resolution(Resolution),
     Quality(Quality),
     Fps(FrameRate),
     Codec(Codec),
@@ -101,6 +104,7 @@ pub enum Action {
     MicSource(usize),
     SplitAudio,
     Promo,
+    RecordTab,
     Stats,
     /// Replay buffer length.
     ClipLength(u32),
@@ -127,6 +131,8 @@ pub enum Action {
     Autostart,
     Sync,
     AutoUpdate,
+    ChannelMenu,
+    Channel(crate::setup::Channel),
 }
 
 pub enum Status {
@@ -164,6 +170,7 @@ pub struct Model<'a> {
     pub sync: SyncView<'a>,
     /// A clip was just asked for, the button's taking a second off.
     pub clip_cooling: bool,
+    pub screenshot: Option<&'static str>,
     /// How many apps are watching the live view.
     pub live_viewers: usize,
     pub report: ReportView<'a>,
@@ -181,9 +188,26 @@ pub struct Model<'a> {
     /// Whether the tab starts with SteamVR.
     pub autostart: bool,
     pub auto_update: bool,
+    pub channel: crate::setup::Channel,
+    pub channel_menu: bool,
 }
 
 impl Model<'_> {
+    fn shape(&self) -> Shape {
+        if self.unlocked { self.settings.shape } else { Shape::Wide }
+    }
+
+    fn eye_options(&self) -> [(&'static str, Action, bool); 4] {
+        let eye = if self.unlocked { self.settings.eye } else { Eye::Left };
+        let blended = |d| eye == Eye::Both && self.settings.dominant == d;
+        [
+            ("Left eye", Action::Eye(Eye::Left), eye == Eye::Left),
+            ("Right eye", Action::Eye(Eye::Right), eye == Eye::Right),
+            ("Both, left dominant", Action::Blended(Dominant::Left), blended(Dominant::Left)),
+            ("Both, right dominant", Action::Blended(Dominant::Right), blended(Dominant::Right)),
+        ]
+    }
+
     /// Recording settings can't change under a recording.
     fn locked(&self) -> bool {
         !matches!(self.status, Status::Idle)
@@ -193,6 +217,34 @@ impl Model<'_> {
     fn over(&self, r: Rect) -> bool {
         self.pointer.is_some_and(|(x, y)| r.contains(x, y))
     }
+}
+
+fn quality_options(picked: Quality) -> [(&'static str, Action, bool); 4] {
+    [Quality::Low, Quality::Standard, Quality::High, Quality::Max]
+        .map(|q| (q.label(), Action::Quality(q), q == picked))
+}
+
+impl Quality {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Standard => "Standard",
+            Self::High => "High",
+            Self::Max => "Max",
+        }
+    }
+
+    fn estimate(self) -> String {
+        format!("{} Mbit/s · about {} MB a minute", self.mbps(), self.mbps() * 60 / 8)
+    }
+}
+
+fn resolution(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>, row: Rect) {
+    let picked = m.settings.effective_resolution(m.unlocked);
+    let options = [Resolution::R720, Resolution::R1080, Resolution::R1440]
+        .map(|r| (r.label(), Action::Resolution(r), r == picked));
+    let (w, h) = m.settings.dimensions(m.unlocked);
+    widgets::choice(c, f, m, hits, row, "Resolution", &format!("{w} × {h}"), &options, m.locked());
 }
 
 pub struct Hit {
@@ -233,6 +285,9 @@ pub fn draw(canvas: &mut Canvas, fonts: &mut Fonts, m: &Model) -> Vec<Hit> {
     }
     if m.screen == Screen::Settings(Section::Files) {
         settings::folder_menu(canvas, fonts, m, &mut hits);
+    }
+    if m.screen == Screen::Settings(Section::General) {
+        settings::channel_menu(canvas, fonts, m, &mut hits);
     }
     hits
 }
@@ -284,7 +339,7 @@ fn footer(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) {
         Screen::Settings(s) => Some(s),
         _ => None,
     };
-    let locked_here = m.locked() && section.is_some_and(|s| s != Section::Sync);
+    let locked_here = m.locked() && section.is_some_and(|s| !matches!(s, Section::Sync | Section::Shortcuts));
     let failed = match m.sync.update {
         Update::Failed(why) => Some(update_failed(why.as_deref())),
         _ => None,

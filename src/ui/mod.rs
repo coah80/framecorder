@@ -28,7 +28,7 @@ use crate::input::Input;
 use crate::openvr::{AppType, OpenVr};
 use crate::overlay::{DashboardTab, Event};
 use crate::toast::Toast;
-use recorder::{Kind, Recorder};
+use recorder::{Kind, Recorder, Screenshot};
 use remote::Remote;
 use report::{Outcome, Report, Summary};
 use settings::Settings;
@@ -45,10 +45,14 @@ const TOAST_FOR: Duration = Duration::from_millis(2500);
 /// Wait this long after our tab goes away before recording again, so its
 /// fade out doesn't make it into the video.
 const RESUME_DELAY: Duration = Duration::from_millis(350);
+const TOAST_HIDE_DELAY: Duration = Duration::from_millis(150);
+const RING_CLEAR_DELAY: Duration = Duration::from_millis(350);
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Before starting the clipping recorder again after it died.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(600);
 const TICK_ACTIVE: Duration = Duration::from_millis(30);
+const TICK_KEYBIND: Duration = Duration::from_millis(100);
 const TICK_IDLE: Duration = Duration::from_millis(250);
 /// How often to look for settings a phone changed.
 const SETTINGS_EVERY: Duration = Duration::from_secs(1);
@@ -216,7 +220,9 @@ struct App {
     /// A toast to show, and until when one is up.
     toast: Option<(String, bool)>,
     toast_until: Option<Instant>,
-    buzz: bool,
+    toast_hidden_at: Option<Instant>,
+    buzz: Option<Kind>,
+    screenshot: Option<Screenshot>,
     /// Wants SteamVR's binding screen up, for the clip button.
     bindings: bool,
     screen: Screen,
@@ -236,7 +242,8 @@ struct App {
     /// on its own, looked up when settings open.
     autostart: bool,
     auto_update: bool,
-    /// The list of mics is open.
+    channel: crate::setup::Channel,
+    channel_menu: bool,
     mic_menu: bool,
     /// Drives to record to, looked up while the files settings are open.
     drives: Vec<crate::folder::Drive>,
@@ -269,6 +276,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
     let mut canvas = paint::Canvas::new(view::WIDTH, view::HEIGHT);
     let settings = Settings::load();
     let status = match state {
+        "stopping" => Status::Stopping,
         "recording" | "locked" | "watching-2" | "hot" => Status::Recording { recorded: Duration::from_secs(754) },
         _ => Status::Idle,
     };
@@ -276,8 +284,9 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         "video" | "locked" | "video-both" => Screen::Settings(Section::Video),
         "audio" | "audio-mics" | "audio-mic-gone" | "audio-mic-menu" => Screen::Settings(Section::Audio),
         "clips" => Screen::Settings(Section::Clips),
+        "shortcuts" => Screen::Settings(Section::Shortcuts),
         "files" | "files-menu" | "files-sd" | "files-gone" => Screen::Settings(Section::Files),
-        "general" | "general-off" => Screen::Settings(Section::General),
+        "general" | "general-off" | "general-nightly" | "general-channel-menu" => Screen::Settings(Section::General),
         "sync" | "pair" | "sync-live" | "long-name" | "many" | "many-2" | "sync-off" => Screen::Settings(Section::Sync),
         "setup-shape" | "setup-locked-out" | "setup-both-eyes" => Screen::Onboarding(Step::Shape),
         "setup-quality" => Screen::Onboarding(Step::Quality),
@@ -289,6 +298,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
     };
     let settings = match state {
         "setup-both-eyes" => Settings { shape: settings::Shape::BothEyes, ..settings },
+        "clips-off" => Settings { clips: false, ..settings },
         "video-both" => Settings { eye: settings::Eye::Both, ..settings },
         "audio-mic-gone" => Settings { mic_source: "alsa_input.usb-Blue_Yeti-00.analog-stereo".into(), ..settings },
         "files-sd" => Settings { folder: "/run/media/steamos/SD CARD/framecorder".into(), format: settings::Format::Mkv, remux: true, ..settings },
@@ -314,7 +324,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
     let sync = SyncView { on, available, error, devices: &devices, page, pairing, update: &update };
     let note = match state {
         "saved" => Some(("Saved 2026-09-23_01-43-02.mp4 · 00:12:34 · 3771.2 MB", true)),
-        "hot" => Some(("Headset at 95°C, recording at 45 fps until it cools", false)),
+        "hot" => Some(("Headset at 102°C, recording at 45 fps until it cools", false)),
         _ => None,
     };
     let hover_on = match state {
@@ -339,6 +349,7 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         sync,
         live_viewers,
         clip_cooling: false,
+        screenshot: (state == "screenshot").then_some("Close tab to save"),
         unlocked,
         status,
         pointer: None,
@@ -348,6 +359,12 @@ pub fn preview(path: &Path, state: &str) -> Result<()> {
         report,
         autostart: state != "general-off",
         auto_update: state != "general-off",
+        channel: if state == "general-nightly" {
+            crate::setup::Channel::Nightly
+        } else {
+            crate::setup::Channel::Release
+        },
+        channel_menu: state == "general-channel-menu",
         mic_menu: state == "audio-mic-menu",
         drives: &drives,
         folder_menu: state == "files-menu",
@@ -370,7 +387,12 @@ fn sample_drives() -> Vec<crate::folder::Drive> {
 
 /// The Frame's mic, and a USB one for the previews that need two.
 pub(crate) fn sample_mics(state: &str) -> Vec<crate::mics::Mic> {
-    let mic = |name: &str, label: &str, default| crate::mics::Mic { name: name.into(), label: label.into(), default };
+    let mic = |name: &str, label: &str, default| crate::mics::Mic {
+        name: name.into(),
+        label: label.into(),
+        default,
+        capture_sink: false,
+    };
     let frame = mic("alsa_loopback_device.alsa_input.platform-sound.HiFi__Mic__source", "Frame", true);
     match state {
         "audio-mics" => vec![frame, mic("alsa_input.usb-Blue_Yeti-00.analog-stereo", "Yeti Stereo Microphone", false)],
@@ -477,8 +499,8 @@ pub fn run() -> Result<()> {
         Ok(()) => log::info!("registered with SteamVR as {}", crate::apps::KEY),
         Err(e) => log::warn!("not registered with SteamVR: {e:#}"),
     }
-    let input = Input::new(&vr).map_err(|e| log::warn!("no clip keybind: {e:#}")).ok();
-    let toast = Toast::new(&vr, TOAST_KEY, "framecorder", TOAST_METERS).map_err(|e| log::warn!("no clip toasts: {e:#}")).ok();
+    let input = Input::new(&vr).map_err(|e| log::warn!("no controller bindings: {e:#}")).ok();
+    let toast = Toast::new(&vr, TOAST_KEY, "framecorder", TOAST_METERS).map_err(|e| log::warn!("no toasts: {e:#}")).ok();
 
     // A GPU texture swaps in cleanly; raw uploads make the tab blink.
     let mut gpu_texture = match texture::OverlayTexture::new(&vr, view::WIDTH, view::HEIGHT) {
@@ -492,8 +514,14 @@ pub fn run() -> Result<()> {
     let mut fonts = Fonts::load()?;
     let mut canvas = paint::Canvas::new(view::WIDTH, view::HEIGHT);
     let settings = Settings::load();
+    if !settings.clips {
+        if let Ok(folder) = settings.folder() {
+            settings::finish_screenshots(&folder);
+        }
+    }
     let mut app = App::new(settings, crate::setup::panels_unlocked(), crate::setup::relocked());
     app.scene = crate::apps::Scene::new(&vr);
+    let mut toast_shown = false;
     log::info!("dashboard tab ready");
 
     while !QUIT.load(Ordering::Relaxed) {
@@ -522,8 +550,16 @@ pub fn run() -> Result<()> {
                 Keyboard::Hide => tab.hide_keyboard(),
             }
         }
-        if input.as_ref().is_some_and(|i| i.clip_pressed()) {
-            app.clip("keybind");
+        let mut screenshot_held = false;
+        if let Some(input) = &input {
+            let state = input.poll();
+            if state.clip {
+                app.clip("keybind");
+            }
+            if state.screenshot {
+                app.request_screenshot(true);
+            }
+            screenshot_held = state.screenshot_held;
         }
         // On the Frame the dashboard counts as open the whole time you're in
         // the home space, so our own tab being on screen is what matters.
@@ -534,10 +570,11 @@ pub fn run() -> Result<()> {
         app.check_recorder();
         app.check_stats();
         app.check_remote();
+        app.check_screenshot(screenshot_held);
         app.check_report();
         // An update swapped this program out. Restart into it once nothing's
         // being recorded and nobody's using the tab.
-        if !tab_visible && app.recording.is_none() && replaced() {
+        if !tab_visible && app.recording.is_none() && app.screenshot.is_none() && replaced() {
             log::info!("framecorder was updated, restarting into the new version");
             UPDATED.store(true, Ordering::SeqCst);
             break;
@@ -560,18 +597,26 @@ pub fn run() -> Result<()> {
             }
         }
 
-        if let (Some((text, ok)), Some(t)) = (app.toast.take(), &toast) {
-            let c = view::toast(&mut fonts, &text, ok);
-            match t.show(&c.pixels, c.width, c.height) {
-                Ok(()) => app.toast_until = Some(Instant::now() + TOAST_FOR),
-                Err(e) => log::warn!("{e:#}"),
+        if app.screenshot.is_none() {
+            if let (Some((text, ok)), Some(t)) = (app.toast.take(), &toast) {
+                let c = view::toast(&mut fonts, &text, ok);
+                match t.show(&c.pixels, c.width, c.height) {
+                    Ok(()) => {
+                        app.toast_until = Some(Instant::now() + TOAST_FOR);
+                        toast_shown = true;
+                    }
+                    Err(e) => log::warn!("{e:#}"),
+                }
             }
         }
         if app.toast_until.is_some_and(|t| Instant::now() >= t) {
-            app.toast_until = None;
+            app.hide_toast();
+        }
+        if toast_shown && app.toast_until.is_none() {
             if let Some(t) = &toast {
                 t.hide();
             }
+            toast_shown = false;
         }
         if std::mem::take(&mut app.bindings) {
             let opened = input.as_ref().map_or_else(|| Err(anyhow::anyhow!("SteamVR input didn't start")), Input::open_bindings);
@@ -581,9 +626,9 @@ pub fn run() -> Result<()> {
                 app.dirty = true;
             }
         }
-        if std::mem::take(&mut app.buzz) {
+        if let Some(kind) = app.buzz.take() {
             if let Some(i) = &input {
-                i.buzz();
+                i.buzz(kind == Kind::Screenshot);
             }
         }
 
@@ -604,10 +649,18 @@ pub fn run() -> Result<()> {
         }
 
         // The keybind needs quick polling to catch a press; otherwise idle slowly.
-        let busy = tab_visible || app.recording.is_some() || app.toast_until.is_some() || (input.is_some() && app.recorder.is_some());
-        std::thread::sleep(if busy { TICK_ACTIVE } else { TICK_IDLE });
+        let busy = tab_visible || app.recording.is_some() || app.toast_until.is_some()
+            || app.screenshot.is_some() || (input.is_some() && app.recorder.is_some());
+        std::thread::sleep(if busy {
+            TICK_ACTIVE
+        } else if input.is_some() && app.settings.onboarded {
+            TICK_KEYBIND
+        } else {
+            TICK_IDLE
+        });
     }
 
+    app.screenshot = None;
     if let Some(rec) = app.recorder.take() {
         log::info!("shutting down, finishing up the recorder");
         rec.finish();
@@ -669,7 +722,9 @@ impl App {
             retry_at: None,
             toast: None,
             toast_until: None,
-            buzz: false,
+            toast_hidden_at: None,
+            buzz: None,
+            screenshot: None,
             bindings: false,
             screen,
             sync: Sync::look(),
@@ -681,6 +736,8 @@ impl App {
             keyboard: None,
             autostart: true,
             auto_update: true,
+            channel: crate::setup::channel(),
+            channel_menu: false,
             mic_menu: false,
             drives: Vec::new(),
             drives_checked: None,
@@ -732,10 +789,12 @@ impl App {
         // any tap closes the lists, picking from one included
         let menu = std::mem::take(&mut self.mic_menu);
         let folders = std::mem::take(&mut self.folder_menu);
+        let channels = std::mem::take(&mut self.channel_menu);
         let s = &mut self.settings;
         match action {
             Action::MicMenu => return self.mic_menu = !menu,
             Action::FolderMenu => return self.folder_menu = !folders,
+            Action::ChannelMenu => return self.channel_menu = !channels,
             Action::Folder(i) => {
                 let Some(picked) = folder_choice(&self.drives, i) else { return };
                 s.folder = picked;
@@ -772,6 +831,24 @@ impl App {
                 }
                 return;
             }
+            Action::Channel(next) => {
+                use crate::setup::Channel;
+                if next == self.channel {
+                    return;
+                }
+                self.note = Some(match crate::setup::set_channel(next, true) {
+                    Ok(()) => {
+                        self.channel = next;
+                        let message = if next == Channel::Nightly { "Switched to nightly — updating" } else { "Switched to releases — updating" };
+                        (message.into(), true)
+                    }
+                    Err(e) => {
+                        self.channel = crate::setup::channel();
+                        (format!("Couldn't switch updates: {e}"), false)
+                    }
+                });
+                return;
+            }
             Action::AutoUpdate => {
                 let want = !self.auto_update;
                 if crate::setup::set_auto_update(want) {
@@ -783,6 +860,7 @@ impl App {
             }
             Action::Record => return self.toggle_recording(),
             Action::ClipNow => return self.clip("tab button"),
+            Action::Screenshot => return self.request_screenshot(false),
             Action::Open(section) => return self.go(Screen::Settings(section)),
             Action::Close => return self.go(Screen::Home),
             Action::Step(step) => return self.go(Screen::Onboarding(step)),
@@ -811,6 +889,7 @@ impl App {
                 s.eye = settings::Eye::Both;
                 s.dominant = dominant;
             }
+            Action::Resolution(r) => s.resolution = r,
             Action::Quality(q) => s.quality = q,
             Action::Fps(fps) => s.fps = fps,
             Action::Codec(codec) => s.codec = codec,
@@ -820,6 +899,7 @@ impl App {
             Action::Mic => s.mic = !s.mic,
             Action::SplitAudio => s.split_audio = !s.split_audio,
             Action::Promo => s.promo = !s.promo,
+            Action::RecordTab => s.record_tab = !s.record_tab,
             Action::Stats => s.stats = !s.stats,
             Action::MicSource(i) => {
                 let Some(mic) = self.mics.list.get(i) else { return };
@@ -981,9 +1061,8 @@ impl App {
 
     fn start_extras(&mut self, path: &Path, paused: bool) {
         for (view, args) in self.settings.promo_extras(self.unlocked) {
-            match Recorder::start_view(view, args) {
+            match Recorder::start_view(view, args, paused) {
                 Ok(mut r) => {
-                    r.set_paused(paused);
                     r.record(&settings::promo_file(path, view));
                     self.extras.push((view, r));
                 }
@@ -1029,6 +1108,92 @@ impl App {
         }
     }
 
+    fn hide_toast(&mut self) {
+        if self.toast_until.take().is_some() {
+            self.toast_hidden_at = Some(Instant::now());
+        }
+    }
+
+    fn toast_waiting(&self) -> bool {
+        self.toast_until.is_some()
+            || self.toast_hidden_at.is_some_and(|t| t.elapsed() < TOAST_HIDE_DELAY)
+    }
+
+    fn request_screenshot(&mut self, from_keybind: bool) {
+        if !self.settings.onboarded {
+            self.toast = Some(("Finish setting up in the framecorder tab first".into(), false));
+        } else if self.screenshot.is_none() {
+            self.hide_toast();
+            self.screenshot = Some(Screenshot::waiting(from_keybind));
+            if from_keybind {
+                self.buzz = Some(Kind::Screenshot);
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn check_screenshot(&mut self, screenshot_held: bool) {
+        let waiting = if let Some(Screenshot::Waiting(wait)) = &mut self.screenshot {
+            let (keybind_waiting, buzz) = match wait {
+                Some(release) => {
+                    if release.released_at.is_none() && !screenshot_held {
+                        release.released_at = Some(Instant::now());
+                    }
+                    let cleared = release.released_at.is_some_and(|t| t.elapsed() >= RING_CLEAR_DELAY);
+                    let timed_out = release.armed_at.elapsed() >= RELEASE_TIMEOUT;
+                    (!cleared && !timed_out, false)
+                }
+                None => (false, true),
+            };
+            Some((keybind_waiting, buzz))
+        } else {
+            None
+        };
+        if let Some((keybind_waiting, buzz)) = waiting {
+            if keybind_waiting || self.pause_for_tab() || self.toast_waiting() || self.recorder.as_ref().is_some_and(Recorder::quitting) {
+                return;
+            }
+            let result = self.settings.new_file("screenshots").and_then(|path| {
+                if let Some(r) = &mut self.recorder {
+                    r.screenshot(&path)?;
+                    Ok(Screenshot::Saving { buzz })
+                } else {
+                    Screenshot::standalone(&self.settings, self.unlocked, path, buzz)
+                }
+            });
+            match result {
+                Ok(job) => self.screenshot = Some(job),
+                Err(e) => self.screenshot_failed(format!("{e:#}")),
+            }
+            return;
+        }
+        match &mut self.screenshot {
+            Some(Screenshot::Standalone { job, .. }) => match job.poll() {
+                Ok(true) => self.screenshot_saved(),
+                Ok(false) => {}
+                Err(e) => self.screenshot_failed(format!("{e:#}")),
+            },
+            Some(Screenshot::Saving { .. }) if self.recorder.is_none() => self.screenshot_failed("Recorder stopped".into()),
+            _ => {}
+        }
+    }
+
+    fn screenshot_saved(&mut self) {
+        let buzz = self.screenshot.take().is_some_and(|s| s.buzz_on_save());
+        self.toast = Some(("Screenshot saved".into(), true));
+        if buzz {
+            self.buzz = Some(Kind::Screenshot);
+        }
+        self.dirty = true;
+    }
+
+    fn screenshot_failed(&mut self, message: String) {
+        self.screenshot = None;
+        self.toast = Some(("Couldn't save the screenshot".into(), false));
+        self.note = Some((message, false));
+        self.dirty = true;
+    }
+
     fn clip(&mut self, from: &str) {
         if self.clipped_at.is_some_and(|t| t.elapsed() < CLIP_COOLDOWN) {
             return;
@@ -1064,8 +1229,8 @@ impl App {
         }
         let wanted = self.settings.clipping().is_some() || self.live_viewers > 0;
         if let Some(r) = &mut self.recorder {
-            let stale = r.replay != self.settings.clipping() || r.args != self.settings.recorder_args(self.unlocked);
-            if self.recording.is_none() && !r.quitting() && (stale || !wanted) {
+            let stale = r.stale(&self.settings, self.unlocked);
+            if self.recording.is_none() && !self.screenshot.as_ref().is_some_and(Screenshot::saving) && !r.quitting() && (stale || !wanted) {
                 r.quit();
             }
             return;
@@ -1082,6 +1247,10 @@ impl App {
         }
     }
 
+    fn pause_for_tab(&self) -> bool {
+        !self.settings.record_tab && self.tab_hidden_at.is_none_or(|t| t.elapsed() < RESUME_DELAY)
+    }
+
     /// Pauses while our tab is on screen, and resumes a moment after it's
     /// gone (closed, or another tab picked).
     fn auto_pause(&mut self, tab_visible: bool) {
@@ -1090,8 +1259,8 @@ impl App {
         } else if self.tab_hidden_at.is_none() {
             self.tab_hidden_at = Some(Instant::now());
         }
+        let want_paused = self.pause_for_tab();
         let Some(r) = &mut self.recorder else { return };
-        let want_paused = tab_visible || self.tab_hidden_at.is_some_and(|t| t.elapsed() < RESUME_DELAY);
         if r.paused() != want_paused {
             r.set_paused(want_paused);
             for (_, view) in &mut self.extras {
@@ -1161,22 +1330,35 @@ impl App {
                     crate::stats::made(crate::stats::Made::Clip);
                     self.note = Some((format!("Clipped {} · {secs:.0} s · {:.1} MB", file_name(&path), bytes as f64 / 1e6), true));
                     self.toast = Some((format!("Clipped the last {secs:.0} s"), true));
-                    self.buzz = true;
+                    self.buzz = Some(Kind::Clip);
+                }
+                recorder::Event::Saved { kind: Kind::Screenshot, .. } => self.screenshot_saved(),
+                recorder::Event::Failed { kind: Some(Kind::Screenshot), message } => self.screenshot_failed(message),
+                recorder::Event::Throttled { celsius, fps } => {
+                    self.watch.backoff(crate::stats::BackoffKind::Throttle, celsius.map(f64::from), self.recording.is_some());
+                    let msg = match celsius {
+                        Some(c) => format!("Headset is throttling at {c}°C, recording at {fps} fps until it cools"),
+                        None => format!("Headset is throttling, recording at {fps} fps until it cools"),
+                    };
+                    self.note = Some((msg, false));
                 }
                 recorder::Event::Hot { celsius, fps } => {
+                    self.watch.backoff(crate::stats::BackoffKind::Temp, Some(f64::from(celsius)), self.recording.is_some());
                     self.note = Some((format!("Headset at {celsius}°C, recording at {fps} fps until it cools"), false));
                 }
                 recorder::Event::PowerLimit { fps } => {
+                    self.watch.backoff(crate::stats::BackoffKind::Power, None, self.recording.is_some());
                     self.note = Some((format!("Headset hit its power limit, recording at {fps} fps until it eases"), false));
                 }
                 recorder::Event::Cooled { fps } => {
+                    self.watch.cooled();
                     self.note = Some((format!("Back to {fps} fps"), true));
                 }
                 recorder::Event::ClipWhileRecording => {
                     self.toast = Some(("Recording, it's all in there".into(), true));
                 }
                 recorder::Event::Failed { kind, message } => {
-                    let message = if message.contains("no video was recorded") {
+                    let message = if !self.settings.record_tab && message.contains("no video was recorded") {
                         "Nothing recorded, you never left this tab".to_string()
                     } else {
                         message
@@ -1197,13 +1379,14 @@ impl App {
                 }
             }
         }
+        let Some(r) = &mut self.recorder else { return };
         r.set_live(self.live_viewers > 0);
-        // Without clipping the recorder only lives for one recording.
-        if self.recording.is_none() && self.live_viewers == 0 && r.replay.is_none() && !r.quitting() {
+        if self.recording.is_none() && !self.screenshot.as_ref().is_some_and(Screenshot::saving) && self.live_viewers == 0 && r.replay.is_none() && !r.quitting() {
             r.quit();
         }
         let Some(exit) = r.exited() else { return };
         let r = self.recorder.take().expect("checked above");
+        self.watch.recorder_stopped();
         self.dirty = true;
         match exit {
             Ok(()) => {
@@ -1216,6 +1399,7 @@ impl App {
             Err(msg) => {
                 log::warn!("recorder stopped: {msg}");
                 self.recording = None;
+                self.watch.forget();
                 self.note = Some((msg, false));
                 self.retry_at = Some(Instant::now() + RETRY_AFTER);
             }
@@ -1256,13 +1440,15 @@ impl App {
     fn prepare_recording(&mut self) -> std::result::Result<(), &'static str> {
         self.reload_settings();
         if let Some(r) = &mut self.recorder {
-            if r.replay != self.settings.clipping() || r.args != self.settings.recorder_args(self.unlocked) {
+            let stale = r.stale(&self.settings, self.unlocked);
+            if stale && !self.screenshot.as_ref().is_some_and(Screenshot::saving) {
                 r.quit();
             }
-            if r.quitting() {
+            if stale || r.quitting() {
                 return Err("applying your settings, try Record again in a moment");
             }
         }
+        self.auto_pause(self.tab_hidden_at.is_none());
         Ok(())
     }
 
@@ -1305,6 +1491,13 @@ impl App {
                 }
                 "ok".into()
             }
+            remote::Command::Screenshot => {
+                if self.screenshot.is_some() {
+                    return "a screenshot is already pending".into();
+                }
+                self.request_screenshot(false);
+                "ok".into()
+            }
             remote::Command::Clip => {
                 if self.recording.is_some() {
                     return "it's recording, so that's all in there already".into();
@@ -1324,6 +1517,7 @@ impl App {
 
     fn go(&mut self, screen: Screen) {
         self.mic_menu = false;
+        self.channel_menu = false;
         // Leaving the pairing screen takes the code back.
         if !matches!(screen, Screen::Settings(Section::Sync) | Screen::Onboarding(Step::Sync)) {
             self.sync.stop_pairing();
@@ -1331,6 +1525,7 @@ impl App {
         if screen == Screen::Settings(Section::General) {
             self.autostart = crate::setup::autostart();
             self.auto_update = crate::setup::auto_update();
+            self.channel = crate::setup::channel();
         }
         if matches!(screen, Screen::Settings(Section::General | Section::Sync)) {
             self.sync.on = crate::setup::sync_on();
@@ -1518,6 +1713,10 @@ impl App {
             screen: self.screen,
             sync,
             clip_cooling: self.clipped_at.is_some(),
+            screenshot: self.screenshot.as_ref().map(|s| match s {
+                Screenshot::Waiting(_) if self.pause_for_tab() => "Close tab to save",
+                _ => "Saving…",
+            }),
             unlocked: self.unlocked,
             status,
             pointer: self.pointer,
@@ -1527,6 +1726,8 @@ impl App {
             report,
             autostart: self.autostart,
             auto_update: self.auto_update,
+            channel: self.channel,
+            channel_menu: self.channel_menu,
             mic_menu: self.mic_menu,
             drives: &self.drives,
             folder_menu: self.folder_menu,

@@ -55,6 +55,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -63,7 +64,7 @@ windows-sys = { version = "0.61", features = [
 winresource = "0.1"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 4
+opt-level = 2
+lto = "off"
+codegen-units = 16
 strip = true

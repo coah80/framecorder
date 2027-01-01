@@ -8,9 +8,27 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "prefs.json";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Release,
+    Nightly,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Nightly => "nightly",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
     /// closing the window leaves it syncing from the tray. off: closing quits,
     /// and there's no tray icon
     pub background: bool,
@@ -21,11 +39,13 @@ pub struct Prefs {
     pub stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots_folder: Option<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { background: true, grid: true, notify: true, stats: true, folder: None }
+        Self { channel: None, background: true, grid: true, notify: true, stats: true, folder: None, screenshots_folder: None }
     }
 }
 
@@ -54,6 +74,8 @@ mod tests {
         std::fs::write(path(&dir), r#"{"background":false,"grid":false,"notify":true,"stats":false}"#).unwrap();
         let old = load(&dir);
         assert_eq!(old.folder, None);
+        assert_eq!(old.channel, None);
+        assert_eq!(old.screenshots_folder, None);
         assert!(!old.background);
         assert!(!old.grid);
         assert!(!old.stats);
@@ -61,8 +83,15 @@ mod tests {
         save(&dir, &old).unwrap();
         let raw = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(!raw.contains("\"folder\""));
+        assert!(!raw.contains("screenshots_folder"));
+        assert!(!raw.contains("channel"));
 
-        let custom = Prefs { folder: Some(PathBuf::from("/mnt/games/framecorder")), ..old };
+        let custom = Prefs {
+            channel: Some(Channel::Nightly),
+            folder: Some(PathBuf::from("/mnt/games/framecorder")),
+            screenshots_folder: Some(PathBuf::from("/mnt/photos")),
+            ..old
+        };
         save(&dir, &custom).unwrap();
         assert_eq!(load(&dir), custom);
 

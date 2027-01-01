@@ -2,12 +2,14 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString};
 
-use crate::app::{status_color, status_text, FrameApp, Page};
+use crate::app::{status_color, status_text, DesktopUpdate, FolderKind, FrameApp, Page};
+use crate::prefs::Channel;
+use crate::selfupdate;
 use crate::sidebar::short_path;
 use crate::{format, sync};
 use crate::theme::{self, a, c};
 use crate::widgets::{card, danger, data, destructive, dot, icon, label, outline, switch, title};
-use framecorder_app_lib::core::engine::Status;
+use framecorder_app_lib::core::engine::{State, Status};
 
 fn row(first: bool) -> Div {
     div()
@@ -75,7 +77,7 @@ fn confirm(app: &FrameApp, s: &Status, cx: &mut Context<FrameApp>) -> impl IntoE
                 .gap(px(2.))
                 .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::RED)).child(format!("unpair {}?", s.name)))
                 .child(div().text_size(px(12.)).text_color(c(theme::SUBTEXT1)).child(
-                    "clips already on this computer stay.",
+                    "files already on this computer stay.",
                 )),
         )
         .child(
@@ -88,6 +90,22 @@ fn confirm(app: &FrameApp, s: &Status, cx: &mut Context<FrameApp>) -> impl IntoE
         )
 }
 
+fn channels(frame: Option<&str>, picked: &str, enabled: bool, menu: Option<&str>, cx: &mut Context<FrameApp>) -> Div {
+    let choices = [Channel::Release, Channel::Nightly];
+    let labels = choices.map(|ch| SharedString::from(ch.as_str()));
+    let selected = choices.iter().position(|ch| ch.as_str() == picked);
+    let key = format!("channel-{}", frame.unwrap_or("desktop"));
+    let fp = frame.map(str::to_owned);
+    crate::widgets::dropdown(key, &labels, selected, enabled, menu, move |app, i, cx| {
+        match &fp {
+            Some(fp) => app.set_frame_channel(fp.clone(), choices[i], cx),
+            None => app.set_channel(choices[i], cx),
+        }
+    }, cx)
+    .flex_none()
+    .w(px(124.))
+}
+
 pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElement {
     let frames: Vec<AnyElement> = app
         .statuses
@@ -98,21 +116,23 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
             let ip = s.addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&s.addr).to_string();
             let mut sub = vec![status_text(s).to_string(), ip];
             if let Some(u) = &s.update {
-                sub.push(format!("framecorder {}", u.installed));
+                sub.push(format!("framecorder {}", selfupdate::display_version(&u.installed)));
             }
             if let Some(t) = sync::last_sync(&app.clips, &s.fingerprint) {
                 sub.push(format!("synced {}", format::ago(t)));
             }
             let asking = app.unpairing.as_deref() == Some(s.fingerprint.as_str());
-            let line = row(i == 0).child(dot(status_color(s), false)).child(text(s.name.clone(), sub.join(" · "))).when(
-                !asking,
-                |d| {
+            let channel = s.update.as_ref().and_then(|u| u.channel.as_deref()).filter(|_| s.state == State::Connected && !asking);
+            let line = row(i == 0)
+                .child(dot(status_color(s), false))
+                .child(text(s.name.clone(), sub.join(" · ")))
+                .when_some(channel, |d, ch| d.child(channels(Some(&fp), ch, !app.updating(s), app.menu.as_deref(), cx)))
+                .when(!asking, |d| {
                     d.child(
                         danger(SharedString::from(format!("unpair-{fp}")), "unpair")
                             .on_click(cx.listener(move |app, _, window, cx| app.ask_unpair(fp.clone(), window, cx))),
                     )
-                },
-            );
+                });
             if asking {
                 div().flex().flex_col().child(line).child(confirm(app, s, cx)).into_any_element()
             } else {
@@ -169,43 +189,41 @@ pub fn render(app: &mut FrameApp, cx: &mut Context<FrameApp>) -> impl IntoElemen
                 })
                 .child(
                     row(app.autostart.is_none() && app.tray.is_none() && !app.demo)
-                        .child(name("say when a clip lands"))
+                        .child(name("say when a file lands"))
                         .child(switch("notify", app.notify).on_click(cx.listener(|app, _, _, cx| app.set_notify(!app.notify, cx)))),
+                )
+                .child(
+                    row(false)
+                        .child(name("build branch"))
+                        .child(channels(None, app.channel.as_str(), !matches!(app.desktop, DesktopUpdate::Downloading { .. }), app.menu.as_deref(), cx)),
                 )
                 .child(
                     row(false)
                         .child(text("anonymous stats", "once a day: this app's version, system, how it's set up and how many files it synced. nothing about you or your videos"))
                         .child(switch("stats", app.stats).on_click(cx.listener(|app, _, _, cx| app.set_stats(!app.stats, cx)))),
                 )
-                .child(folder_row(app, cx))
+                .child(folder_row(app, FolderKind::Videos, cx))
+                .child(folder_row(app, FolderKind::Screenshots, cx))
                 .child(
                     row(false)
                         .child(name("quit framecorder"))
                         .child(outline("quit", "quit").on_click(cx.listener(|app, _, _, cx| app.quit(cx)))),
                 )
-                .child(row(false).child(name(format!("framecorder {}", env!("CARGO_PKG_VERSION"))))),
+                .child(row(false).child(name(format!("framecorder {}", selfupdate::display_version(&selfupdate::current_version()))))),
         ))
 }
 
-fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
-    let custom = app.core.custom_folder.is_some();
-    let missing = app.core.folder_error.is_some();
-    let change = if app.picking_folder {
-        outline("change-folder", "change").opacity(0.45).cursor_default()
-    } else {
-        outline("change-folder", "change").on_click(cx.listener(|app, _, _, cx| app.choose_folder(cx)))
-    };
-    let reset = if app.picking_folder {
-        outline("reset-folder", "reset").opacity(0.45).cursor_default()
-    } else {
-        outline("reset-folder", "reset").on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
-    };
-    let use_default = if app.picking_folder {
-        outline("use-default-folder", "use the default folder").opacity(0.45).cursor_default()
-    } else {
-        outline("use-default-folder", "use the default folder")
-            .on_click(cx.listener(|app, _, _, cx| app.reset_folder(cx)))
-    };
+fn folder_row(app: &FrameApp, kind: FolderKind, cx: &mut Context<FrameApp>) -> Div {
+    let custom = kind.custom(&app.core);
+    let missing = kind.error(&app.core).is_some();
+    let busy = app.picking_folder.is_some();
+    let button = |id: &'static str, title: &str| outline((id, kind as usize), title).px(px(10.));
+    let change = button("change-folder", "change")
+        .when(busy, |d| d.opacity(0.45).cursor_default())
+        .when(!busy, |d| d.on_click(cx.listener(move |app, _, _, cx| app.choose_folder(kind, cx))));
+    let reset = button("reset-folder", "reset")
+        .when(busy, |d| d.opacity(0.45).cursor_default())
+        .when(!busy, |d| d.on_click(cx.listener(move |app, _, _, cx| app.reset_folder(kind, cx))));
     let head = row(false)
         .child(
             div()
@@ -214,9 +232,9 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().font_weight(FontWeight::MEDIUM).child("clips are saved to"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(format!("{} are saved to", kind.name())))
                 .child(
-                    data(short_path(&app.core.download_dir))
+                    data(short_path(kind.path(&app.core)))
                         .truncate()
                         .text_size(px(12.))
                         .text_color(c(if missing { theme::RED } else { theme::SUBTEXT0 })),
@@ -231,7 +249,7 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
                 .when(custom && !missing, |d| d.child(reset))
                 .child(change)
                 .when(!missing, |d| {
-                    d.child(outline("open", "open").on_click(cx.listener(|app, _, _, cx| app.open_folder(cx))))
+                    d.child(button("open", "open").on_click(cx.listener(move |app, _, _, cx| app.open_folder(kind, cx))))
                 }),
         );
 
@@ -239,90 +257,6 @@ fn folder_row(app: &FrameApp, cx: &mut Context<FrameApp>) -> Div {
         .flex()
         .flex_col()
         .child(head)
-        .when_some(app.core.folder_error.clone(), |d, reason| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(14.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .bg(a(theme::RED, 0.05))
-                    .border_t_1()
-                    .border_color(a(theme::RED, 0.22))
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(10.))
-                            .bg(a(theme::RED, 0.12))
-                            .child(icon("folder", 18., c(theme::RED))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(180.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(theme::RED))
-                                    .child("save folder isn't available"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(c(theme::SUBTEXT1))
-                                    .child(format!("{reason}. downloads are paused until it's back.")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                outline("retry-folder", "try again")
-                                    .on_click(cx.listener(|app, _, _, cx| app.retry_folder(cx))),
-                            )
-                            .when(custom, |d| d.child(use_default)),
-                    ),
-            )
-        })
-        .when_some(app.folder_pick_error.clone(), |d, err| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(16.))
-                    .py(px(10.))
-                    .bg(a(theme::RED, 0.05))
-                    .border_t_1()
-                    .border_color(a(theme::RED, 0.22))
-                    .child(icon("info", 15., c(theme::RED)))
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(theme::RED)).child(err))
-                    .child(
-                        div()
-                            .id("dismiss-folder-error")
-                            .size(px(22.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(a(theme::RED, 0.14)))
-                            .on_click(cx.listener(|app, _, _, cx| app.dismiss_folder_pick_error(cx)))
-                            .child(icon("x", 12., c(theme::RED))),
-                    ),
-            )
-        })
+        .when(missing, |d| d.child(crate::clips::folder_problem(app, kind, cx)))
+        .when(!missing, |d| d.child(crate::clips::folder_pick_error(app, kind, cx)))
 }

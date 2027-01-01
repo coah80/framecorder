@@ -20,6 +20,7 @@ pub const DEFAULT_GAME_RATE_MB: f64 = 0.0;
 pub struct Paths {
     pub videos: PathBuf,
     pub clips: PathBuf,
+    pub screenshots: PathBuf,
     pub state: PathBuf,
     /// Where the kernel lists batteries.
     pub power: PathBuf,
@@ -51,6 +52,7 @@ impl Paths {
         Self {
             videos: videos.to_path_buf(),
             clips: videos.join("clips"),
+            screenshots: videos.join("screenshots"),
             state: state.to_path_buf(),
             power: PathBuf::from("/sys/class/power_supply"),
             follow: false,

@@ -83,14 +83,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sizes() {
+    fn lengths() {
         assert_eq!(size(512), "512 B");
         assert_eq!(size(48_000_000), "48 MB");
         assert_eq!(size(1_200_000_000), "1.2 GB");
-    }
-
-    #[test]
-    fn lengths() {
         assert_eq!(length(30.0), "0:30");
         assert_eq!(length(761.0), "12:41");
         assert_eq!(length(3725.0), "1:02:05");

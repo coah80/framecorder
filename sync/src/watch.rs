@@ -22,6 +22,7 @@ pub struct Watcher {
     parent: Option<WatchDescriptor>,
     videos: Option<WatchDescriptor>,
     clips: Option<WatchDescriptor>,
+    screenshots: Option<WatchDescriptor>,
     state: Option<WatchDescriptor>,
     config: Option<WatchDescriptor>,
     settings: serde_json::Value,
@@ -43,6 +44,7 @@ impl Watcher {
             parent: None,
             videos: None,
             clips: None,
+            screenshots: None,
             state: None,
             config: None,
             settings: crate::recording::status(paths),
@@ -73,8 +75,10 @@ impl Watcher {
         if self.videos.is_none() {
             self.videos = watches.add(&self.paths.videos, files_mask() | WatchMask::CREATE | WatchMask::ONLYDIR).ok();
         }
-        if self.clips.is_none() {
-            self.clips = watches.add(&self.paths.clips, files_mask() | WatchMask::ONLYDIR).ok();
+        for (watch, dir) in [(&mut self.clips, &self.paths.clips), (&mut self.screenshots, &self.paths.screenshots)] {
+            if watch.is_none() {
+                *watch = watches.add(dir, files_mask() | WatchMask::ONLYDIR | WatchMask::DONT_FOLLOW).ok();
+            }
         }
     }
 
@@ -114,6 +118,9 @@ impl Watcher {
             } else if is(&self.clips) {
                 self.clips = None;
                 self.paths.clips.clone()
+            } else if is(&self.screenshots) {
+                self.screenshots = None;
+                self.paths.screenshots.clone()
             } else {
                 return;
             };
@@ -153,8 +160,9 @@ impl Watcher {
 
         if mask.contains(EventMask::ISDIR) {
             let appeared = mask.intersects(EventMask::CREATE | EventMask::MOVED_TO);
-            let ours = (is(&self.parent) && Some(OsStr::new(name)) == self.paths.videos.file_name())
-                || (is(&self.videos) && Some(OsStr::new(name)) == self.paths.clips.file_name());
+            let named = |dir: &Path| dir.file_name() == Some(OsStr::new(name));
+            let ours = (is(&self.parent) && named(&self.paths.videos))
+                || (is(&self.videos) && (named(&self.paths.clips) || named(&self.paths.screenshots)));
             if appeared && ours {
                 self.watch_videos();
                 self.publish(self.library.rescan());
@@ -166,6 +174,8 @@ impl Watcher {
             &self.paths.videos
         } else if is(&self.clips) {
             &self.paths.clips
+        } else if is(&self.screenshots) {
+            &self.paths.screenshots
         } else {
             return;
         };
@@ -242,7 +252,29 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::library::tests::fake_mp4;
-    use std::time::Duration;
+
+    fn pump(watcher: &mut Watcher, timeout_ms: i32) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: watcher.inotify.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut fd, 1, timeout_ms) } != 1 {
+            return false;
+        }
+        let mut buf = [0; 4096];
+        let events: Vec<_> = watcher
+            .inotify
+            .read_events(&mut buf)
+            .unwrap()
+            .map(|e| (e.wd, e.mask, e.name.map(OsStr::to_os_string)))
+            .collect();
+        for (wd, mask, name) in events {
+            watcher.handle(&wd, mask, name.as_deref());
+        }
+        true
+    }
 
     #[test]
     fn rename_to_mp4_sends_new_and_delete_sends_removed() {
@@ -254,30 +286,62 @@ mod tests {
         let library = Arc::new(Library::new(&paths));
         let hub = Arc::new(Hub::default());
         let devices = Arc::new(Devices::load(&paths.devices()));
-        let watcher = Watcher::new(&paths, library.clone(), hub.clone(), devices).unwrap();
+        let mut watcher = Watcher::new(&paths, library.clone(), hub.clone(), devices).unwrap();
         assert_eq!(library.list().len(), 1, "existing files count as finished");
-        let rx = hub.subscribe("test");
-        std::thread::spawn(move || watcher.run());
+        let rx = hub.subscribe("test", true);
+        let legacy = hub.subscribe("legacy", false);
 
-        // the writer's .part shouldn't make a sound
         let part = paths.clips.join("x.mp4.part");
         fake_mp4(&part, 5);
-        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        while pump(&mut watcher, 0) {}
+        assert!(rx.try_recv().is_err());
 
         std::fs::rename(&part, paths.clips.join("x.mp4")).unwrap();
-        let msg = rx.recv_timeout(Duration::from_secs(1)).expect("no event within a second");
+        let msg = loop {
+            if let Ok(msg) = rx.try_recv() {
+                break msg;
+            }
+            assert!(pump(&mut watcher, 1000), "no clip event");
+        };
         assert!(msg.starts_with("event: new\ndata: {"), "{msg}");
         assert!(msg.contains(r#""id":"c-x""#) && msg.contains(r#""kind":"clip""#) && msg.contains(r#""duration_s":5.0"#));
+        assert_eq!(legacy.try_recv().unwrap(), msg);
+
+        std::fs::create_dir(&paths.screenshots).unwrap();
+        let png = paths.screenshots.join("x.png");
+        let part = png.with_extension("png.part");
+        std::fs::write(&part, include_bytes!("../../assets/icons/128x128.png")).unwrap();
+        std::fs::rename(part, &png).unwrap();
+        let msg = loop {
+            if let Ok(msg) = rx.try_recv() {
+                break msg;
+            }
+            assert!(pump(&mut watcher, 1000), "no screenshot event");
+        };
+        assert!(msg.contains(r#""kind":"screenshot""#) && msg.contains(r#""duration_s":null"#));
+        std::fs::remove_file(png).unwrap();
+        let msg = loop {
+            if let Ok(msg) = rx.try_recv() {
+                break msg;
+            }
+            assert!(pump(&mut watcher, 1000), "no screenshot removal event");
+        };
+        assert!(msg.contains(r#""id":"s-x""#));
+        assert!(legacy.try_recv().is_err());
 
         std::fs::remove_file(paths.clips.join("x.mp4")).unwrap();
-        let msg = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let msg = loop {
+            if let Ok(msg) = rx.try_recv() {
+                break msg;
+            }
+            assert!(pump(&mut watcher, 1000), "no clip removal event");
+        };
         assert_eq!(&*msg, "event: removed\ndata: {\"id\":\"c-x\"}\n\n");
     }
 
     #[test]
     fn settings_events_follow_atomic_changes_direct_writes_and_removal() {
         use serde_json::{json, Value};
-        use std::os::fd::AsRawFd;
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(&dir.path().join("v"), &dir.path().join("state"));
         ensure_dirs(&paths).unwrap();
@@ -289,7 +353,7 @@ mod tests {
             Arc::new(Devices::load(&paths.devices())),
         )
         .unwrap();
-        let rx = hub.subscribe("test");
+        let rx = hub.subscribe("test", true);
         for (change, expected) in [
             (0, json!({"eye": "right", "panels": true})),
             (1, json!({"eye": "left", "panels": true})),
@@ -319,26 +383,7 @@ mod tests {
                     assert_eq!(settings, crate::recording::status(&paths));
                     break;
                 }
-                let mut fd = libc::pollfd {
-                    fd: watcher.inotify.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                assert_eq!(
-                    unsafe { libc::poll(&mut fd, 1, 1000) },
-                    1,
-                    "no settings event"
-                );
-                let mut buf = [0; 4096];
-                let events: Vec<_> = watcher
-                    .inotify
-                    .read_events(&mut buf)
-                    .unwrap()
-                    .map(|e| (e.wd, e.mask, e.name.map(OsStr::to_os_string)))
-                    .collect();
-                for (wd, mask, name) in events {
-                    watcher.handle(&wd, mask, name.as_deref());
-                }
+                assert!(pump(&mut watcher, 1000), "no settings event");
             }
         }
     }
@@ -356,16 +401,11 @@ mod tests {
         let devices = Arc::new(Devices::load(&paths.devices()));
         assert!(devices.check("foo").is_some());
         let library = Arc::new(Library::new(&paths));
-        let watcher = Watcher::new(&paths, library, Arc::new(Hub::default()), devices.clone()).unwrap();
-        std::thread::spawn(move || watcher.run());
+        let mut watcher = Watcher::new(&paths, library, Arc::new(Hub::default()), devices.clone()).unwrap();
 
         crate::config::write_atomic(&paths.devices(), b"[]").unwrap();
-        for _ in 0..50 {
-            if devices.check("foo").is_none() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        while devices.check("foo").is_some() {
+            assert!(pump(&mut watcher, 1000), "devices.json change wasn't picked up");
         }
-        panic!("devices.json change wasn't picked up");
     }
 }

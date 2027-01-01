@@ -48,6 +48,13 @@ pub struct Nv12Layout {
     pub size: u32,
 }
 
+impl Nv12Layout {
+    pub fn packed(width: u32, height: u32) -> Self {
+        let uv_offset = width * height;
+        Self { width, height, y_stride: width, uv_offset, size: uv_offset + uv_offset / 2 }
+    }
+}
+
 struct Source {
     fb_id: u32,
     /// Identity of the buffer behind the framebuffer id, see `kms::buffer_id`.

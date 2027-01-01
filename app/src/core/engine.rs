@@ -219,10 +219,6 @@ impl Engine {
         self.downloads_paused.load(Ordering::SeqCst)
     }
 
-    pub fn pause_reason(&self) -> Option<String> {
-        self.pause_reason.lock().unwrap().clone()
-    }
-
     pub fn pause_downloads(&self, reason: Option<String>) {
         let mut stored = self.pause_reason.lock().unwrap();
         let was_paused = self.downloads_paused.swap(true, Ordering::SeqCst);
@@ -677,7 +673,10 @@ impl Engine {
     /// connected. Frames too old to say get asked once.
     async fn watch_updates(&self, client: &Client, host: &Host) -> ApiError {
         loop {
-            let wait = match client.update_status().await {
+            let wait = match tokio::select! {
+                status = client.update_status() => status,
+                _ = self.update_nudge.notified() => continue,
+            } {
                 Ok(Some(update)) => {
                     let watching = update.updating;
                     self.set_update(host, update);
@@ -737,13 +736,31 @@ impl Engine {
         let host = self.host(fingerprint).ok_or("that frame isn't paired")?;
         let client = self.connect(&host).await.map_err(|e| e.to_string())?;
         client.start_update().await.map_err(|e| e.to_string())?;
+        self.update_requested(&host, None);
+        Ok(())
+    }
+
+    pub async fn set_update_channel(&self, fingerprint: &str, channel: &str) -> Result<(), String> {
+        let host = self.host(fingerprint).ok_or("that frame isn't paired")?;
+        let client = self.connect(&host).await.map_err(|e| e.to_string())?;
+        client.set_update_channel(channel).await.map_err(|e| e.to_string())?;
+        self.update_requested(&host, Some(channel));
+        Ok(())
+    }
+
+    fn update_requested(&self, host: &Host, channel: Option<&str>) {
+        let fingerprint = &host.fingerprint;
         let current = self.updates.lock().unwrap().get(fingerprint).cloned();
         self.requested_updates.lock().unwrap().insert(fingerprint.to_string(), current.as_ref().map(|u| u.installed.clone()));
-        if let Some(update) = current {
-            self.set_update(&host, UpdateStatus { updating: true, ..update });
+        if let Some(mut update) = current {
+            if let Some(channel) = channel {
+                update.channel = Some(channel.into());
+                update.latest = None;
+                update.available = false;
+            }
+            self.set_update(host, UpdateStatus { updating: true, ..update });
         }
         self.update_nudge.notify_waiters();
-        Ok(())
     }
 
     fn begin_transfer(&self, progress: Progress) -> Transfer<'_> {
@@ -1019,30 +1036,62 @@ fn write_probe(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub fn prepare_folder(dir: &Path, create: bool) -> Result<(), String> {
+fn check_dir(dir: &Path, required: bool) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
         return Err("folder not found".into());
     }
+    match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err("isn't a folder".into()),
+        Err(e) if !required && e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(plain_io_error(&e)),
+    }
+}
+
+pub fn prepare_dir(dir: &Path, create: bool) -> Result<(), String> {
+    check_dir(dir, !create)?;
     if create {
-        if dir.exists() && !dir.is_dir() {
-            return Err("isn't a folder".into());
-        }
         std::fs::create_dir_all(dir).map_err(|e| plain_io_error(&e))?;
-    } else {
-        if !dir.exists() {
-            return Err("folder not found".into());
-        }
-        if !dir.is_dir() {
-            return Err("isn't a folder".into());
-        }
     }
-    let clips = dir.join("clips");
-    if clips.exists() && !clips.is_dir() {
-        return Err("a file named clips is in the way".into());
+    write_probe(dir)
+}
+
+const SUBDIRS: [&str; 2] = ["clips", "screenshots"];
+
+fn check_subdir(path: &Path) -> Result<(), String> {
+    if path.exists() && !path.is_dir() {
+        return Err(format!("a file named {} is in the way", path.file_name().unwrap_or_default().to_string_lossy()));
     }
-    write_probe(dir)?;
-    if clips.is_dir() {
-        write_probe(&clips)?;
+    Ok(())
+}
+
+fn ensure_subdir(dir: &Path) -> Result<(), String> {
+    check_subdir(dir)?;
+    match std::fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(e) => Err(plain_io_error(&e)),
+    }
+}
+
+pub fn prepare_subdir(root: &Path, name: &str, require_existing_root: bool) -> Result<PathBuf, String> {
+    prepare_dir(root, !require_existing_root)?;
+    let dir = root.join(name);
+    ensure_subdir(&dir)?;
+    prepare_dir(&dir, false)?;
+    Ok(dir)
+}
+
+fn check_subdirs(root: &Path, probe: bool, check_screenshots: bool) -> Result<(), String> {
+    for name in SUBDIRS {
+        if name == "screenshots" && !check_screenshots {
+            continue;
+        }
+        let path = root.join(name);
+        check_subdir(&path)?;
+        if probe && path.is_dir() {
+            write_probe(&path)?;
+        }
     }
     Ok(())
 }
@@ -1050,6 +1099,7 @@ pub fn prepare_folder(dir: &Path, create: bool) -> Result<(), String> {
 struct DirTarget {
     root: PathBuf,
     require_existing: bool,
+    screenshots: Option<PathBuf>,
 }
 
 /// Downloads into a folder, clips in `clips/` like on the Frame.
@@ -1060,11 +1110,44 @@ pub struct DirSink {
 
 impl DirSink {
     pub fn new(root: PathBuf) -> Self {
-        Self { target: RwLock::new(DirTarget { root, require_existing: false }), pause_on_error: false }
+        Self { target: RwLock::new(DirTarget { root, require_existing: false, screenshots: None }), pause_on_error: false }
     }
 
     pub fn managed(root: PathBuf, require_existing: bool) -> Self {
-        Self { target: RwLock::new(DirTarget { root, require_existing }), pause_on_error: true }
+        Self::managed_with_screenshots(root, require_existing, None)
+    }
+
+    pub fn managed_with_screenshots(root: PathBuf, require_existing: bool, screenshots: Option<PathBuf>) -> Self {
+        Self { target: RwLock::new(DirTarget { root, require_existing, screenshots }), pause_on_error: true }
+    }
+
+    pub fn set_screenshots(&self, dir: Option<PathBuf>) {
+        self.target.write().unwrap().screenshots = dir;
+    }
+
+    pub fn snapshot_all(&self) -> (PathBuf, bool, Option<PathBuf>) {
+        let target = self.target.read().unwrap();
+        (target.root.clone(), target.require_existing, target.screenshots.clone())
+    }
+
+    pub fn check_folders(
+        root: &Path,
+        require_existing: bool,
+        screenshots: Option<&Path>,
+        probe: bool,
+    ) -> (Result<(), String>, Result<(), String>) {
+        let check = |dir: &Path, required: bool| {
+            if probe { prepare_dir(dir, !required) } else { check_dir(dir, required) }
+        };
+        let videos = check(root, require_existing).and_then(|_| check_subdirs(root, probe, screenshots.is_none()));
+        let images = screenshots.map_or(Ok(()), |dir| check(dir, true));
+        (videos, images)
+    }
+
+    fn check(&self, probe: bool) -> Result<(), String> {
+        let (root, required, screenshots) = self.snapshot_all();
+        let (videos, images) = Self::check_folders(&root, required, screenshots.as_deref(), probe);
+        videos.and(images)
     }
 
     pub fn snapshot(&self) -> (PathBuf, bool) {
@@ -1083,12 +1166,13 @@ impl DirSink {
     }
 
     fn dir(&self, clip: &RemoteClip) -> PathBuf {
-        let root = self.root();
-        if clip.kind == "clip" {
-            root.join("clips")
-        } else {
-            root
+        let target = self.target.read().unwrap();
+        if clip.kind == "screenshot" {
+            if let Some(dir) = &target.screenshots {
+                return dir.clone();
+            }
         }
+        target.root.join(clip.subdir())
     }
 }
 
@@ -1122,68 +1206,31 @@ impl Sink for DirSink {
     }
 
     fn check_ready(&self) -> Result<(), String> {
-        let (root, require_existing) = self.snapshot();
-        if require_existing {
-            if !root.exists() {
-                return Err("folder not found".into());
-            }
-            if !root.is_dir() {
-                return Err("isn't a folder".into());
-            }
-        } else if root.exists() && !root.is_dir() {
-            return Err("isn't a folder".into());
-        }
-        let clips = root.join("clips");
-        if clips.exists() && !clips.is_dir() {
-            return Err("a file named clips is in the way".into());
-        }
-        Ok(())
+        self.check(false)
     }
 
     fn check_writable(&self) -> Result<(), String> {
-        let (root, require_existing) = self.snapshot();
-        prepare_folder(&root, !require_existing)
+        self.check(true)
     }
 
     fn prepare_staging(&self, staged: &Path) -> Result<(), String> {
-        let (root, require_existing) = self.snapshot();
+        let (root, require_existing, screenshots) = self.snapshot_all();
         let Some(parent) = staged.parent().filter(|p| !p.as_os_str().is_empty()) else {
             return Err("invalid staging path".into());
         };
+        let within_root = parent == root || SUBDIRS.iter().any(|name| parent == root.join(name));
+        if screenshots.as_deref() == Some(parent) || !within_root {
+            return check_dir(parent, true);
+        }
+        check_dir(&root, require_existing)?;
         if require_existing {
-            if !root.exists() {
-                return Err("folder not found".into());
-            }
-            if !root.is_dir() {
-                return Err("isn't a folder".into());
-            }
-            if parent == root {
+            if parent == root || parent.is_dir() {
                 return Ok(());
             }
-            if parent == root.join("clips") {
-                if parent.is_dir() {
-                    return Ok(());
-                }
-                if parent.exists() {
-                    return Err("a file named clips is in the way".into());
-                }
-                return match std::fs::create_dir(parent) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
-                    Err(e) => Err(plain_io_error(&e)),
-                };
-            }
-            if parent.is_dir() {
-                Ok(())
-            } else {
-                Err("folder not found".into())
-            }
+            ensure_subdir(parent)
         } else {
-            if root.exists() && !root.is_dir() {
-                return Err("isn't a folder".into());
-            }
-            if parent != root && parent.exists() && !parent.is_dir() {
-                return Err("a file named clips is in the way".into());
+            if parent != root {
+                check_subdir(parent)?;
             }
             std::fs::create_dir_all(parent).map_err(|e| plain_io_error(&e))
         }
@@ -1203,7 +1250,7 @@ impl Sink for DirSink {
             Ok(meta) if meta.is_file() && meta.len() == clip.size => Ok(Some(path.to_string_lossy().into_owned())),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("couldn't check the saved video: {e}")),
+            Err(e) => Err(format!("couldn't check the saved file: {e}")),
         }
     }
 
@@ -1231,7 +1278,7 @@ impl Sink for DirSink {
                     target = dir.join(format!("{stem} ({n}){ext}"));
                     n += 1;
                 }
-                Err(e) => return Err(format!("couldn't reserve a place for the video: {e}")),
+                Err(e) => return Err(format!("couldn't reserve a place for the file: {e}")),
             }
         }
         if let Err(e) = std::fs::rename(staged, &target) {
@@ -1283,7 +1330,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine(dir.path(), Arc::new(TestListener::default()));
         let host = host("frame");
-        let update = UpdateStatus { installed: "0.1.1".into(), latest: None, available: false, updating: true };
+        let update = UpdateStatus { channel: None, installed: "0.1.1".into(), latest: None, available: false, updating: true };
         engine.requested_updates.lock().unwrap().insert(host.fingerprint.clone(), Some("0.1.1".into()));
         engine.set_update(&host, update.clone());
         assert_eq!(engine.update_wait(&host.fingerprint), Duration::from_secs(4));
@@ -1454,28 +1501,17 @@ mod tests {
         });
         assert!(sink.finish(&dir.path().join("missing.part"), &host, &clip).is_err());
         assert_eq!(std::fs::read_dir(sink.dir(&clip)).unwrap().count(), 32);
-    }
 
-    #[test]
-    fn dir_sink_never_overwrites() {
-        let dir = tempfile::tempdir().unwrap();
-        let sink = DirSink::new(dir.path().to_path_buf());
-        let host = Host {
-            fingerprint: "ab".repeat(32),
-            name: "f".into(),
-            addr: "x".into(),
-            token: "t".into(),
-            device_id: "d".into(),
-            paired_at: 0,
-        };
-        let clip = RemoteClip { id: "c-a".into(), kind: "clip".into(), name: "a.mp4".into(), size: 1, duration_s: None, created: 0 };
+        let single_dir = tempfile::tempdir().unwrap();
+        let single_sink = DirSink::new(single_dir.path().to_path_buf());
+        let single_clip = RemoteClip { id: "c-a".into(), kind: "clip".into(), name: "a.mp4".into(), size: 1, duration_s: None, created: 0 };
         let mut places = Vec::new();
         for _ in 0..2 {
-            let part = sink.staging(&host, &clip);
-            assert!(part.starts_with(dir.path().join("clips")));
+            let part = single_sink.staging(&host, &single_clip);
+            assert!(part.starts_with(single_dir.path().join("clips")));
             std::fs::create_dir_all(part.parent().unwrap()).unwrap();
             std::fs::write(&part, b"x").unwrap();
-            places.push(sink.finish(&part, &host, &clip).unwrap());
+            places.push(single_sink.finish(&part, &host, &single_clip).unwrap());
         }
         assert!(places[0].ends_with("a.mp4"));
         assert!(places[1].ends_with("a (2).mp4"));
@@ -1541,5 +1577,69 @@ mod tests {
 
         let headless = DirSink::new(dir.path().to_path_buf());
         assert!(!headless.pauses_on_folder_errors());
+    }
+
+    #[test]
+    fn custom_screenshots_are_direct_and_never_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("videos");
+        let custom = dir.path().join("drive/photos");
+        let sink = DirSink::managed_with_screenshots(root.clone(), false, Some(custom.clone()));
+        let host = host(&"ab".repeat(32));
+        let shot = RemoteClip {
+            id: "s-1".into(), kind: "screenshot".into(), name: "a.png".into(), size: 1, duration_s: None, created: 1,
+        };
+        let part = sink.staging(&host, &shot);
+        assert_eq!(part.parent(), Some(custom.as_path()));
+        assert!(sink.check_ready().is_err());
+        assert!(sink.check_writable().is_err());
+        assert!(sink.prepare_staging(&part).is_err());
+        assert!(!custom.exists());
+        std::fs::create_dir(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, b"x").unwrap();
+        assert!(sink.check_ready().is_err());
+        assert!(sink.check_writable().is_err());
+        assert!(sink.prepare_staging(&part).is_err());
+        std::fs::remove_file(&custom).unwrap();
+
+        std::fs::write(root.join("screenshots"), b"x").unwrap();
+        prepare_dir(&custom, true).unwrap();
+        sink.check_ready().unwrap();
+        sink.check_writable().unwrap();
+        sink.prepare_staging(&part).unwrap();
+        std::fs::write(&part, b"x").unwrap();
+        let saved = sink.finish(&part, &host, &shot).unwrap();
+        assert_eq!(Path::new(&saved), custom.join("a.png"));
+        assert_eq!(sink.completed(&host, &shot).unwrap(), Some(saved));
+        sink.set_screenshots(None);
+        assert_eq!(sink.dir(&shot), root.join("screenshots"));
+        assert!(sink.check_ready().is_err());
+    }
+
+    #[test]
+    fn prepare_dir_probes_only_the_requested_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photos");
+        assert!(prepare_dir(Path::new(""), true).is_err());
+        assert!(prepare_dir(&path, false).is_err());
+        prepare_dir(&path, true).unwrap();
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        std::fs::write(path.join("clips"), b"x").unwrap();
+        prepare_dir(&path, false).unwrap();
+        assert!(prepare_dir(&path.join("clips"), true).is_err());
+        assert!(DirSink::check_folders(&path, true, None, true).0.is_err());
+        assert_eq!(prepare_subdir(&path, "clips", true).unwrap_err(), "a file named clips is in the way");
+        let shots = prepare_subdir(&path, "screenshots", true).unwrap();
+        assert_eq!(shots, path.join("screenshots"));
+        assert!(shots.is_dir());
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = dir.path().join("readonly");
+            std::fs::create_dir_all(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert_eq!(DirSink::check_folders(&ro, false, None, true).0.unwrap_err(), "permission denied");
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }

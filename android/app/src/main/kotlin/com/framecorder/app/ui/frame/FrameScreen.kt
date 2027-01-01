@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -162,6 +163,7 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
         scope.launch {
             try {
                 hub.command(frame.fingerprint, what)
+                if (what == "screenshot") Toast.makeText(context, "screenshot requested", Toast.LENGTH_SHORT).show()
                 if (what == "clip") Toast.makeText(context, "clip saved", Toast.LENGTH_SHORT).show()
             } catch (e: CoreException) {
                 haptics.performHapticFeedback(HapticFeedbackType.Reject)
@@ -180,11 +182,11 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
 
     val askedToUpdate by hub.updating.collectAsStateWithLifecycle()
     val updating = frame.fingerprint in askedToUpdate || frame.update?.updating == true
-    fun update() {
+    fun update(channel: String? = null) {
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         scope.launch {
             try {
-                hub.startUpdate(frame.fingerprint)
+                hub.startUpdate(frame.fingerprint, channel)
             } catch (e: CoreException) {
                 haptics.performHapticFeedback(HapticFeedbackType.Reject)
                 Toast.makeText(context, "the frame couldn't start its update: ${e.reason()}", Toast.LENGTH_LONG).show()
@@ -257,7 +259,7 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
             }
             item(key = "update") {
                 // only offered while it's in touch; what it said before a drop is stale
-                FrameUpdateCard(frame.update?.takeIf { connected }, updating, onUpdate = ::update)
+                FrameUpdateCard(frame.update?.takeIf { connected }, updating, onUpdate = { update() })
             }
             item {
                 Remote(
@@ -276,6 +278,14 @@ fun FrameScreen(hub: SyncHub, fingerprint: String?, onDiagnose: (String) -> Unit
             item { NextRecording(recording, recordingNote, blend = remote?.state?.liveViewers != null, ::change) }
             item { OnThisPhone(clips.filter { it.host == frame.fingerprint }) }
             item { GroupLabel("this frame") }
+            frame.update?.channel?.takeIf { connected }?.let { channel ->
+                item(key = "update-channel") {
+                    Group(0, 1, "build branch") {
+                        Dropdown(listOf("release" to "release", "nightly" to "nightly"), channel, !updating) { update(it) }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
             item {
                 SegmentRow(
                     0, 4, "connection check",
@@ -457,6 +467,14 @@ private fun Remote(
             )
         }
 
+        if (state?.screenshots == true) {
+            FilledTonalButton(
+                enabled = state.available && state.ready && sending == null,
+                onClick = { onCommand("screenshot") },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (sending == "screenshot") "requesting…" else "take screenshot") }
+        }
+
         if (trouble) {
             FilledTonalButton(onClick = onDiagnose, modifier = Modifier.fillMaxWidth()) { Text("check the connection") }
         } else {
@@ -603,7 +621,9 @@ private fun RecordingTimer(remote: RemoteNow) {
 @Composable
 private fun OnThisPhone(clips: List<Clip>) {
     val scheme = MaterialTheme.colorScheme
-    val clipBytes = clips.filter { it.kind == "clip" }.sumOf { it.size }
+    val groups = listOf("clip" to scheme.primary, "recording" to scheme.onSurfaceVariant, "screenshot" to scheme.tertiary)
+        .map { (kind, color) -> Triple(kind, color, clips.filter { it.kind == kind }.sumOf { it.size }) }
+        .filter { it.third > 0L }
     val total = clips.sumOf { it.size }
     Column(
         Modifier
@@ -617,20 +637,19 @@ private fun OnThisPhone(clips: List<Clip>) {
         Row {
             Text("on this phone", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             Text(
-                if (clips.isEmpty()) "nothing yet" else "${clips.size} ${if (clips.size == 1) "video" else "videos"} · ${size(total)}",
+                if (clips.isEmpty()) "nothing yet" else "${clips.size} ${if (clips.size == 1) "file" else "files"} · ${size(total)}",
                 style = DataStyle,
                 color = scheme.onSurfaceVariant,
             )
         }
         if (total > 0) {
-            val share = (clipBytes.toFloat() / total).coerceIn(0f, 1f)
             Row(Modifier.fillMaxWidth().height(8.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (share > 0f) Box(Modifier.weight(share).fillMaxHeight().clip(CircleShape).background(scheme.primary))
-                if (share < 1f) Box(Modifier.weight(1f - share).fillMaxHeight().clip(CircleShape).background(scheme.onSurfaceVariant))
+                for ((_, color, bytes) in groups) {
+                    Box(Modifier.weight(bytes.toFloat() / total.toFloat()).fillMaxHeight().clip(CircleShape).background(color))
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (clipBytes > 0) Legend(scheme.primary, "clips ${size(clipBytes)}")
-                if (total > clipBytes) Legend(scheme.onSurfaceVariant, "recordings ${size(total - clipBytes)}")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                for ((kind, color, bytes) in groups) Legend(color, "${kind}s ${size(bytes)}")
             }
         }
     }

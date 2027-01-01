@@ -3,7 +3,7 @@
 //! choice means.
 
 use super::super::settings::CLIP_LENGTHS;
-use super::widgets::{button, card, choice, dropdown, dropdown_field, dropdown_list, label, toggle_row, toggle_row_noted};
+use super::widgets::{button, card, choice, dropdown, dropdown_field, dropdown_list, dropdown_row, dropdown_row_field, label, toggle_row, toggle_row_noted};
 use super::*;
 
 const PILLS_H: f32 = 50.0;
@@ -29,6 +29,7 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, m: &Model, section: Section, hits: &m
         Section::Video => video(c, f, m, inner, hits),
         Section::Audio => audio(c, f, m, inner, hits),
         Section::Clips => clips(c, f, m, inner, hits),
+        Section::Shortcuts => shortcuts(c, f, m, inner, hits),
         Section::Files => files(c, f, m, inner, hits),
         Section::General => general(c, f, m, inner, hits),
         Section::Sync => unreachable!(),
@@ -36,7 +37,11 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, m: &Model, section: Section, hits: &m
 }
 
 fn pills(c: &mut Canvas, f: &mut Fonts, m: &Model, current: Section, hits: &mut Vec<Hit>) {
-    let sections = [(Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Clips, "Clips"), (Section::Files, "Files"), (Section::Sync, "Sync"), (Section::General, "General")];
+    let sections = [
+        (Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Clips, "Clips"),
+        (Section::Shortcuts, "Shortcuts"), (Section::Files, "Files"), (Section::Sync, "Sync"),
+        (Section::General, "General"),
+    ];
     let mut x = PAD;
     for (section, name) in sections {
         let w = f.measure(Face::BodyMedium, 18.0, name) + 52.0;
@@ -75,43 +80,23 @@ fn video(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<H
 
     let [shape_row, eye_row, quality_row, fps_row] = rows(c, inner);
     // Without the panels it's SteamVR's view, whatever was picked.
-    let (shape, eye) = if m.unlocked { (s.shape, s.eye) } else { (Shape::Wide, Eye::Left) };
+    let shape = m.shape();
     let shapes = [
         ("16:9", Action::Shape(Shape::Wide), shape == Shape::Wide),
         ("1:1", Action::Shape(Shape::Square), shape == Shape::Square),
         ("9:16", Action::Shape(Shape::Tall), shape == Shape::Tall),
         ("Both eyes", Action::Shape(Shape::BothEyes), shape == Shape::BothEyes),
     ];
-    let meaning = match shape {
-        Shape::Wide => "1920 × 1080",
-        Shape::Square => "1440 × 1440",
-        Shape::Tall => "1080 × 1920",
-        Shape::BothEyes => "",
-    };
-    choice(c, f, m, hits, shape_row, "Shape", meaning, &shapes, locked || !m.unlocked);
+    let half = (inner.w - GAP) / 2.0;
+    choice(c, f, m, hits, Rect { w: half, ..shape_row }, "Shape", "", &shapes, locked || !m.unlocked);
+    resolution(c, f, m, hits, Rect { x: shape_row.x + half + GAP, w: half, ..shape_row });
 
-    let blended = |d: Dominant| eye == Eye::Both && s.dominant == d;
-    let eyes = [
-        ("Left eye", Action::Eye(Eye::Left), eye == Eye::Left),
-        ("Right eye", Action::Eye(Eye::Right), eye == Eye::Right),
-        ("Both, left dominant", Action::Blended(Dominant::Left), blended(Dominant::Left)),
-        ("Both, right dominant", Action::Blended(Dominant::Right), blended(Dominant::Right)),
-    ];
     // SteamVR's view is always the left eye, and both-eyes shape already has both.
     let fixed = !m.unlocked || shape == Shape::BothEyes;
-    choice(c, f, m, hits, eye_row, "Eye", "", &eyes, locked || fixed);
+    choice(c, f, m, hits, eye_row, "Eye", "", &m.eye_options(), locked || fixed);
 
-    let qualities = [
-        ("Standard", Action::Quality(Quality::Standard), s.quality == Quality::Standard),
-        ("High", Action::Quality(Quality::High), s.quality == Quality::High),
-        ("Max", Action::Quality(Quality::Max), s.quality == Quality::Max),
-    ];
-    // Megabits a second, times 60 s, over 8 bits a byte.
-    let meaning = format!("{} Mbit/s · about {} MB a minute", s.quality.mbps(), s.quality.mbps() * 60 / 8);
-    choice(c, f, m, hits, quality_row, "Quality", &meaning, &qualities, locked);
+    choice(c, f, m, hits, quality_row, "Quality", &s.quality.estimate(), &quality_options(s.quality), locked);
 
-    // the last two side by side, there's room for four rows
-    let half = (fps_row.w - GAP) / 2.0;
     let rates = [
         ("Match display", Action::Fps(FrameRate::Auto), s.fps == FrameRate::Auto),
         ("60 fps", Action::Fps(FrameRate::Sixty), s.fps == FrameRate::Sixty),
@@ -244,28 +229,83 @@ fn folder_options(m: &Model) -> (Vec<String>, usize, bool) {
     }
 }
 
+fn general_rows(inner: Rect) -> [Rect; 6] {
+    let heights = [66.0, 66.0, 66.0, 66.0, 82.0, 82.0];
+    let gap = (inner.h - heights.iter().sum::<f32>()) / 7.0;
+    let mut y = inner.y + gap;
+    std::array::from_fn(|i| {
+        let rect = Rect::new(inner.x, y, inner.w, heights[i]);
+        y += heights[i] + gap;
+        rect
+    })
+}
+
+fn channel_label(channel: crate::setup::Channel) -> &'static str {
+    match channel {
+        crate::setup::Channel::Release => "Release",
+        crate::setup::Channel::Nightly => "Nightly",
+    }
+}
+
 fn general(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
-    toggle_row(c, f, m, hits, Rect::new(inner.x, inner.y + 22.0, inner.w, 92.0), "Start with SteamVR", Action::Autostart, m.autostart, false);
-    toggle_row(c, f, m, hits, Rect::new(inner.x, inner.y + 22.0 + 108.0, inner.w, 92.0), "Sync", Action::Sync, m.sync.on, false);
-    toggle_row(c, f, m, hits, Rect::new(inner.x, inner.y + 22.0 + 216.0, inner.w, 92.0), "Automatic updates", Action::AutoUpdate, m.auto_update, false);
+    let [autostart, sync, auto_update, branch, record_tab, stats] = general_rows(inner);
+    toggle_row(c, f, m, hits, autostart, "Start with SteamVR", Action::Autostart, m.autostart, false);
+    toggle_row(c, f, m, hits, sync, "Sync", Action::Sync, m.sync.on, false);
+    toggle_row(c, f, m, hits, auto_update, "Automatic updates", Action::AutoUpdate, m.auto_update, false);
+    dropdown_row(c, f, m, hits, branch, "Build branch", channel_label(m.channel), Action::ChannelMenu, m.channel_menu, false);
+    let tab = "Include this tab in recordings, clips, screenshots and live view.";
+    toggle_row_noted(c, f, m, hits, record_tab, "Record this tab", tab, Action::RecordTab, m.settings.record_tab, m.locked());
     let note = "Once a day: the version, how much was recorded and clipped, and how settings stand. Nothing about you or your videos.";
-    toggle_row_noted(c, f, m, hits, Rect::new(inner.x, inner.y + 22.0 + 324.0, inner.w, 104.0), "Anonymous stats", note, Action::Stats, m.settings.stats, false);
+    toggle_row_noted(c, f, m, hits, stats, "Anonymous stats", note, Action::Stats, m.settings.stats, false);
+}
+
+pub fn channel_menu(c: &mut Canvas, f: &mut Fonts, m: &Model, hits: &mut Vec<Hit>) {
+    if !m.channel_menu {
+        return;
+    }
+    use crate::setup::Channel;
+    let field = dropdown_row_field(general_rows(INNER)[3]);
+    let rows = [
+        ("Release", Action::Channel(Channel::Release), m.channel == Channel::Release),
+        ("Nightly", Action::Channel(Channel::Nightly), m.channel == Channel::Nightly),
+    ];
+    dropdown_list(c, f, m, hits, field, &rows, Action::ChannelMenu);
 }
 
 fn clips(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
     let s = m.settings;
     let locked = m.locked();
-    toggle_row(c, f, m, hits, Rect::new(inner.x, inner.y + 22.0, inner.w, 92.0), "Clips", Action::Clips, s.clips, locked);
+    let note = "Keep a replay buffer so you can save what just happened.";
+    let row = Rect::new(inner.x, inner.y + 22.0, inner.w, 92.0);
+    toggle_row_noted(c, f, m, hits, row, "Clips", note, Action::Clips, s.clips, locked);
 
     let lengths: Vec<(String, Action, bool)> = CLIP_LENGTHS.iter().map(|&n| (length(n), Action::ClipLength(n), s.clip_secs == n)).collect();
     let options: Vec<(&str, Action, bool)> = lengths.iter().map(|(t, a, on)| (t.as_str(), *a, *on)).collect();
     let r = Rect::new(inner.x, inner.y + 22.0 + 108.0, inner.w, ROW_H);
     choice(c, f, m, hits, r, "Length", "", &options, locked || !s.clips);
+}
 
-    let y = r.y + ROW_H + 32.0;
-    label(c, f, inner.x, y, "CLIP BUTTON");
-    c.text(f, Face::BodyMedium, 17.0, inner.x, y + 34.0, "Left thumbstick, held", TEXT, 1.0);
+fn shortcuts(c: &mut Canvas, f: &mut Fonts, m: &Model, inner: Rect, hits: &mut Vec<Hit>) {
+    label(c, f, inner.x, inner.y + 40.0, "DEFAULT BUTTONS");
+    let [clip, shot, bindings] = rows(c, Rect { y: inner.y + 50.0, ..inner });
+    let clip_note = if m.settings.clips {
+        format!("Saves the last {} from the Clips buffer.", length(m.settings.clip_secs))
+    } else {
+        "Saves the last part of the Clips buffer. Turn Clips on first.".to_string()
+    };
+    for (row, name, shortcut, note) in [
+        (clip, "Save clip", "Hold the left thumbstick", clip_note.as_str()),
+        (shot, "Screenshot", "Hold the right thumbstick", "Works anytime, even with Clips off or while recording."),
+    ] {
+        c.text(f, Face::BodyMedium, 21.0, row.x, row.y + 49.0, name, TEXT, 1.0);
+        c.text(f, Face::Body, 17.0, row.x, row.y + 78.0, note, SUBTEXT0, 1.0);
+        let w = f.measure(Face::BodyMedium, 20.0, shortcut);
+        c.text(f, Face::BodyMedium, 20.0, row.x + row.w - w, row.y + 62.0, shortcut, MAUVE, 1.0);
+    }
+    let y = bindings.y + 57.0;
+    let note = "In SteamVR you can assign either shortcut to any button or combination of buttons.";
+    c.text(f, Face::Body, 17.0, inner.x, y + 6.0, note, SUBTEXT0, 1.0);
     let change = "Change in SteamVR";
     let w = f.measure(Face::BodyMedium, 18.0, change) + 52.0;
-    button(c, f, m, hits, Rect::new(inner.x + inner.w - w, y - 8.0, w, 52.0), change, Action::Bindings, false);
+    button(c, f, m, hits, Rect::new(inner.x + inner.w - w, y - 26.0, w, 52.0), change, Action::Bindings, false);
 }

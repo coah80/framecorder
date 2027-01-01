@@ -170,10 +170,10 @@ class SyncHub(private val app: Application) : Events {
      * Has the frame install its framecorder update now. It counts as updating
      * from here until the frame says so itself, or says why it couldn't start.
      */
-    suspend fun startUpdate(fingerprint: String) {
+    suspend fun startUpdate(fingerprint: String, channel: String? = null) {
         _updating.update { it + fingerprint }
         try {
-            core.startUpdate(fingerprint)
+            if (channel == null) core.startUpdate(fingerprint) else core.setUpdateChannel(fingerprint, channel)
         } catch (e: CoreException) {
             _updating.update { it - fingerprint }
             throw e

@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use framecorder_app_lib::core::api::{About, Recording, Remote};
 use framecorder_app_lib::core::engine::{State, Status};
-use gpui::{deferred, div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window};
 
 use crate::app::{narrow, status_color, status_text, FrameApp, Page};
 use crate::format;
@@ -22,13 +22,14 @@ const SHAPES: [(&str, &str); 4] = [("wide", "16:9"), ("square", "1:1"), ("tall",
 const EYES: [(&str, Option<&str>, &str); 4] = [
     ("left", None, "left eye"),
     ("right", None, "right eye"),
-    ("both", Some("left"), "both, left dominant"),
-    ("both", Some("right"), "both, right dominant"),
+    ("both", Some("left"), "both · left"),
+    ("both", Some("right"), "both · right"),
 ];
 const EYES_OLD: [(&str, Option<&str>, &str); 3] = [("left", None, "left eye"), ("right", None, "right eye"), ("both", None, "both eyes blended")];
 /// 0 is clips off
 const LENGTHS: [(u32, &str); 5] = [(0, "off"), (15, "15 s"), (30, "30 s"), (60, "1 min"), (120, "2 min")];
-const QUALITIES: [(&str, &str); 3] = [("standard", "standard"), ("high", "high"), ("max", "max")];
+const RESOLUTIONS: [(&str, &str); 3] = [("720p", "720p"), ("1080p", "1080p"), ("1440p", "1440p")];
+const QUALITIES: [(&str, &str); 4] = [("low", "low"), ("standard", "standard"), ("high", "high"), ("max", "max")];
 const RATES: [(&str, &str); 3] = [("auto", "auto"), ("60", "60 fps"), ("30", "30 fps")];
 const CODECS: [(&str, &str); 2] = [("hevc", "HEVC"), ("h264", "H.264")];
 const FORMATS: [(&str, &str); 2] = [("mp4", "hybrid MP4"), ("mkv", "MKV")];
@@ -38,6 +39,7 @@ fn defaults() -> Recording {
     Recording {
         shape: "wide".into(),
         quality: "high".into(),
+        resolution: None,
         fps: "auto".into(),
         game_audio: true,
         mic: true,
@@ -52,13 +54,19 @@ fn defaults() -> Recording {
         codec: None,
         format: None,
         remux: None,
+        record_tab: None,
         folder: None,
         folders: None,
     }
 }
 
+fn qualities(r: &Recording) -> &'static [(&'static str, &'static str)] {
+    if r.resolution.is_some() || r.quality == "low" { &QUALITIES } else { &QUALITIES[1..] }
+}
+
 fn mbps(quality: &str) -> u32 {
     match quality {
+        "low" => 10,
         "standard" => 20,
         "max" => 80,
         _ => 40,
@@ -120,7 +128,7 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
                 .flex_col()
                 .gap(px(10.))
                 .child(label("next recording"))
-                .child(next_recording(&s, settings.as_ref(), connected, can_blend, app.menu, cx))
+                .child(next_recording(&s, settings.as_ref(), connected, can_blend, app.menu.as_deref(), cx))
                 .when_some(
                     match (&settings, connected, asked) {
                         (_, false, _) => Some(format!("connect to {} to change these.", s.name)),
@@ -148,8 +156,11 @@ pub fn render(app: &mut FrameApp, window: &mut Window, cx: &mut Context<FrameApp
 fn here(clips: &[Clip], fingerprint: &str) -> Div {
     let mine: Vec<&Clip> = clips.iter().filter(|c| c.host == fingerprint).collect();
     let total: u64 = mine.iter().map(|c| c.size).sum();
-    let clip_bytes: u64 = mine.iter().filter(|c| c.is_clip).map(|c| c.size).sum();
-    let share = if total > 0 { (clip_bytes as f32 / total as f32).clamp(0., 1.) } else { 0. };
+    let groups = [("clip", theme::MAUVE), ("recording", theme::SUBTEXT0), ("screenshot", theme::GREEN)]
+        .map(|(kind, color)| {
+            let bytes: u64 = mine.iter().filter(|c| c.kind == kind).map(|c| c.size).sum();
+            (kind, color, bytes)
+        });
     let legend = |color: u32, text: String| {
         div()
             .flex()
@@ -169,8 +180,8 @@ fn here(clips: &[Clip], fingerprint: &str) -> Div {
             div().flex().items_center().justify_between().gap(px(12.)).child(label("on this computer").flex_none()).child(
                 data(match mine.len() {
                     0 => "nothing yet".to_string(),
-                    1 => format!("1 video · {}", format::size(total)),
-                    n => format!("{n} videos · {}", format::size(total)),
+                    1 => format!("1 file · {}", format::size(total)),
+                    n => format!("{n} files · {}", format::size(total)),
                 })
                 .min_w_0()
                 .truncate()
@@ -184,20 +195,18 @@ fn here(clips: &[Clip], fingerprint: &str) -> Div {
                     .flex()
                     .h(px(8.))
                     .gap(px(3.))
-                    .when(share > 0., |d| d.child(div().h_full().w(relative(share)).rounded_full().bg(c(theme::MAUVE))))
-                    .when(share < 1., |d| {
-                        d.child(div().h_full().w(relative(1. - share)).rounded_full().bg(a(theme::TEXT, 0.35)))
-                    }),
+                    .children(groups.iter().filter(|g| g.2 > 0).map(|&(_, color, bytes)| {
+                        div().h_full().w(relative(bytes as f32 / total as f32)).rounded_full().bg(c(color))
+                    })),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(16.))
-                    .when(clip_bytes > 0, |d| d.child(legend(theme::MAUVE, format!("clips {}", format::size(clip_bytes)))))
-                    .when(total > clip_bytes, |d| {
-                        d.child(legend(theme::SUBTEXT0, format!("recordings {}", format::size(total - clip_bytes))))
-                    }),
+                    .gap(px(12.))
+                    .children(groups.iter().filter(|g| g.2 > 0).map(|&(kind, color, bytes)| {
+                        legend(color, format!("{kind}s {}", format::size(bytes)))
+                    })),
             )
         })
 }
@@ -385,13 +394,23 @@ fn now(
                 let usable = remote.is_some_and(|r| r.available && r.ready);
                 let can_clip = usable && remote.is_some_and(|r| r.clip_ready && !r.recording);
                 let clips_off = usable && remote.is_some_and(|r| r.clips.is_none());
-                vec![
-                    record_button(&fp, recording, usable && sending.is_none(), sending.is_some_and(|w| w != "clip"), cx)
+                let mut buttons = vec![
+                    record_button(&fp, recording, usable && sending.is_none(), matches!(sending, Some("record" | "stop")), cx)
                         .into_any_element(),
                     clip_button(&fp, clips_off, can_clip && sending.is_none(), sending == Some("clip"), cx)
                         .into_any_element(),
                     mic_button(&fp, settings, cx).into_any_element(),
-                ]
+                ];
+                if remote.is_some_and(|r| r.screenshots) {
+                    let button = outline("screenshot", if sending == Some("screenshot") { "requesting…" } else { "screenshot" }).h(px(44.));
+                    let button = if usable && sending.is_none() {
+                        button.on_click(cx.listener(move |app, _, _, cx| app.command(&fp, "screenshot", false, cx)))
+                    } else {
+                        button.opacity(0.45)
+                    };
+                    buttons.push(button.into_any_element());
+                }
+                buttons
             }
             State::Connecting => vec![],
             State::Unreachable | State::Full => vec![
@@ -566,7 +585,7 @@ fn headset(connected: bool, about: Option<&About>, narrow: bool) -> Div {
                                 .text_size(px(12.))
                                 .text_color(c(theme::SUBTEXT0))
                                 .child(dot(theme::MAUVE, false).size(px(8.)))
-                                .child(format!("framecorder videos {}", format::size(st.videos))),
+                                .child(format!("framecorder files {}", format::size(st.videos))),
                         )
                         .child(
                             data(format!("{} free of {}", format::size(st.free), format::size(st.total)))
@@ -609,7 +628,7 @@ fn battery(percent: u8, charging: bool) -> Div {
 
 type Pick = Rc<dyn Fn(usize) -> Recording>;
 
-fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can_blend: bool, menu: Option<&'static str>, cx: &mut Context<FrameApp>) -> Div {
+fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can_blend: bool, menu: Option<&str>, cx: &mut Context<FrameApp>) -> Div {
     let enabled = connected && settings.is_some();
     let r = settings.cloned().unwrap_or_else(defaults);
     let fp = s.fingerprint.clone();
@@ -621,7 +640,11 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
     let picked = |&(e, d, _): &(&str, Option<&str>, &str)| Some(e) == r.eye.as_deref() && (d.is_none() || d == r.dominant.as_deref());
     let eye = r.eye.as_deref().map(|_| if locked { 0 } else { eye_options.iter().position(picked).unwrap_or(0) });
     let length = if r.clips { LENGTHS.iter().position(|(v, _)| *v == r.clip).unwrap_or(2) } else { 0 };
-    let quality = QUALITIES.iter().position(|(v, _)| *v == r.quality).unwrap_or(1);
+    let options = qualities(&r);
+    let quality = options.iter().position(|(v, _)| *v == r.quality).unwrap_or(options.len() - 2);
+    let resolution = r.resolution.as_deref().map(|v| {
+        RESOLUTIONS.iter().position(|(value, _)| *value == v && !(locked && v == "1440p")).unwrap_or(1)
+    });
     let rate = RATES.iter().position(|(v, _)| *v == r.fps).unwrap_or(0);
     let codec = r.codec.as_deref().map(|c| CODECS.iter().position(|(v, _)| *v == c).unwrap_or(0));
     let format = r.format.as_deref().map(|c| FORMATS.iter().position(|(v, _)| *v == c).unwrap_or(0));
@@ -643,7 +666,7 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
     } else {
         None
     };
-    let lengths: Vec<Choice> = LENGTHS.iter().map(|&(_, l)| Choice { label: l.into(), glyph: None, off: false }).collect();
+    let lengths = plain(&LENGTHS);
 
     card()
         .flex()
@@ -676,7 +699,20 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
                 cx,
             )))
         })
-        .when(locked, |d| d.child(locked_note(eye.is_some())))
+        .when_some(resolution, |d, selected| {
+            let mut options = plain(&RESOLUTIONS);
+            options[2].off = locked;
+            d.child(setting(false, "resolution", None).child(choices(
+                &fp,
+                "resolution",
+                &options,
+                selected,
+                enabled,
+                with(|r, i| Recording { resolution: Some(RESOLUTIONS[i].0.into()), ..r.clone() }),
+                cx,
+            )))
+        })
+        .when(locked, |d| d.child(locked_note(eye.is_some(), resolution.is_some())))
         .child(setting(false, "clips", None).child(choices(
             &fp,
             "clips",
@@ -686,13 +722,24 @@ fn next_recording(s: &Status, settings: Option<&Recording>, connected: bool, can
             with(|r, i| Recording { clips: i > 0, clip: if i > 0 { LENGTHS[i].0 } else { r.clip }, ..r.clone() }),
             cx,
         )))
+        .when_some(r.record_tab, |d, on| {
+            d.child(setting(false, "dashboard", None).child(toggle(
+                &fp,
+                "record-tab",
+                "record the framecorder tab",
+                on,
+                enabled,
+                with(|r, _| Recording { record_tab: r.record_tab.map(|on| !on), ..r.clone() }),
+                cx,
+            )))
+        })
         .child(setting(false, "quality", Some(format!("{} Mbit/s", mbps(&r.quality)))).child(choices(
             &fp,
             "quality",
-            &plain(&QUALITIES),
+            &plain(options),
             quality,
             enabled,
-            with(|r, i| Recording { quality: QUALITIES[i].0.into(), ..r.clone() }),
+            with(|r, i| Recording { quality: qualities(r)[i].0.into(), ..r.clone() }),
             cx,
         )))
         .child(setting(false, "frame rate", None).child(choices(
@@ -836,90 +883,16 @@ fn folder_picker(r: &Recording) -> Option<(Vec<SharedString>, Option<usize>, Pic
 /// a field, and the list over the page under it while it's open. with
 /// nothing else to pick the field just shows the value
 #[allow(clippy::too_many_arguments)]
-fn dropdown(fp: &str, name: &'static str, options: &[SharedString], picked: Option<usize>, enabled: bool, menu: Option<&'static str>, pick: Pick, cx: &mut Context<FrameApp>) -> Div {
-    let fixed = options.len() < 2 && picked.is_some();
-    let open = menu == Some(name) && enabled && !fixed;
-    let value = picked.and_then(|i| options.get(i)).cloned().unwrap_or_else(|| "not connected".into());
-    let edge = if open { a(theme::MAUVE, 0.6) } else { theme::card_line() };
-    let field = div()
-        .id(SharedString::from(format!("{name}-field")))
-        .h(px(36.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(10.))
-        .bg(a(theme::CRUST, 0.35))
-        .border_1()
-        .border_color(if fixed { a(theme::CRUST, 0.0) } else { edge })
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(div().flex_1().min_w_0().truncate().child(value))
-        .when(!fixed, |d| d.child(icon(if open { "chevron-up" } else { "chevron-down" }, 14., c(if open { theme::MAUVE } else { theme::SUBTEXT0 }))))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled && !fixed, |d| {
-            d.cursor_pointer().hover(|s| s.border_color(a(theme::MAUVE, 0.6))).on_click(cx.listener(move |app, _, _, cx| {
-                app.menu = if app.menu == Some(name) { None } else { Some(name) };
-                cx.notify();
-            }))
-        });
-    let list = div()
-        .id(SharedString::from(format!("{name}-list")))
-        .occlude()
-        .absolute()
-        .top(px(40.))
-        .left_0()
-        .right_0()
-        .p(px(4.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .rounded(px(10.))
-        .bg(c(theme::MANTLE))
-        .border_1()
-        .border_color(theme::card_line())
-        .shadow_lg()
-        .children(options.iter().enumerate().map(|(i, label)| {
-            let on = picked == Some(i);
-            let (fp, pick) = (fp.to_string(), pick.clone());
-            div()
-                .id(SharedString::from(format!("{name}-{i}")))
-                .h(px(32.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(7.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(if on { theme::MAUVE } else { theme::TEXT }))
-                .when(on, |d| d.bg(a(theme::MAUVE, 0.12)))
-                .cursor_pointer()
-                .hover(|s| s.text_color(c(theme::MAUVE)).bg(a(theme::MAUVE, 0.08)))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.menu = None;
-                    if !on {
-                        app.change_settings(&fp, pick(i), cx);
-                    }
-                    cx.notify();
-                }))
-                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                .when(on, |d| d.child(icon("check", 14., c(theme::MAUVE))))
-        }));
-    div()
-        .flex_1()
-        .relative()
-        .child(field)
-        .when(open, |d| {
-            d.child(deferred(list).with_priority(1)).on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                app.menu = None;
-                cx.notify();
-            }))
-        })
+fn dropdown(fp: &str, name: &'static str, options: &[SharedString], picked: Option<usize>, enabled: bool, menu: Option<&str>, pick: Pick, cx: &mut Context<FrameApp>) -> Div {
+    let fp = fp.to_string();
+    crate::widgets::dropdown(name, options, picked, enabled, menu, move |app, i, cx| {
+        app.change_settings(&fp, pick(i), cx);
+    }, cx)
+    .flex_1()
 }
 
-/// why the shapes and the eye are greyed out: the panels aren't unlocked on the headset
-fn locked_note(has_eye: bool) -> Div {
+fn locked_note(has_eye: bool, resolution: bool) -> Div {
+    let sizes = if resolution { "1440p, " } else { "" };
     let what = if has_eye { "square, vertical, both eyes and picking an eye" } else { "square, vertical and both eyes" };
     div()
         .flex()
@@ -932,7 +905,7 @@ fn locked_note(has_eye: bool) -> Div {
         .text_size(px(12.))
         .text_color(c(theme::SUBTEXT0))
         .child(icon("lock", 14., c(theme::PEACH)).mt(px(2.)))
-        .child(div().flex_1().min_w_0().child(format!("{what} need the panels unlocked on the headset.")))
+        .child(div().flex_1().min_w_0().child(format!("{sizes}{what} need the panels unlocked on the headset.")))
 }
 
 fn setting(first: bool, name: &str, hint: Option<String>) -> Div {
@@ -962,13 +935,22 @@ struct Choice {
     off: bool,
 }
 
-fn plain(options: &[(&str, &'static str)]) -> Vec<Choice> {
+fn plain<T>(options: &[(T, &'static str)]) -> Vec<Choice> {
     options.iter().map(|&(_, l)| Choice { label: l.into(), glyph: None, off: false }).collect()
 }
 
 /// one row of options with one picked, like the library's filters
 #[allow(clippy::too_many_arguments)]
 fn choices(fp: &str, name: &str, options: &[Choice], picked: usize, enabled: bool, pick: Pick, cx: &mut Context<FrameApp>) -> Div {
+    let fp = fp.to_string();
+    segments(name, options, picked, enabled, move |app, i, cx| app.change_settings(&fp, pick(i), cx), cx)
+}
+
+fn segments(
+    name: &str, options: &[Choice], picked: usize, enabled: bool,
+    pick: impl Fn(&mut FrameApp, usize, &mut Context<FrameApp>) + Clone + 'static,
+    cx: &mut Context<FrameApp>,
+) -> Div {
     let tall = options.iter().any(|o| o.glyph.is_some());
     div()
         .flex_1()
@@ -983,7 +965,7 @@ fn choices(fp: &str, name: &str, options: &[Choice], picked: usize, enabled: boo
             let on = i == picked;
             let can = enabled && !on && !o.off;
             let ink = if on { theme::CRUST } else { theme::SUBTEXT0 };
-            let (fp, pick) = (fp.to_string(), pick.clone());
+            let pick = pick.clone();
             div()
                 .id(SharedString::from(format!("{name}-{i}")))
                 .flex_1()
@@ -1000,7 +982,7 @@ fn choices(fp: &str, name: &str, options: &[Choice], picked: usize, enabled: boo
                 .when(on, |d| d.bg(c(theme::MAUVE)))
                 .when(o.off, |d| d.opacity(0.4))
                 .when(can, |d| d.cursor_pointer().hover(|s| s.text_color(c(theme::MAUVE)).bg(a(theme::MAUVE, 0.08))))
-                .when(can, |d| d.on_click(cx.listener(move |app, _, _, cx| app.change_settings(&fp, pick(i), cx))))
+                .when(can, |d| d.on_click(cx.listener(move |app, _, _, cx| pick(app, i, cx))))
                 .when_some(o.glyph, |d, g| d.child(shape_glyph(g, ink)))
                 .child(o.label.clone())
         }))

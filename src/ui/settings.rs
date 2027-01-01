@@ -30,7 +30,25 @@ pub enum Dominant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    R720,
+    R1080,
+    R1440,
+}
+
+impl Resolution {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::R720 => "720p",
+            Self::R1080 => "1080p",
+            Self::R1440 => "1440p",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
+    Low,
     Standard,
     High,
     Max,
@@ -70,6 +88,7 @@ impl Format {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub shape: Shape,
+    pub resolution: Resolution,
     pub eye: Eye,
     pub dominant: Dominant,
     pub quality: Quality,
@@ -92,6 +111,7 @@ pub struct Settings {
     /// How much of it, in seconds; remembered while clips are off.
     pub clip_secs: u32,
     pub promo: bool,
+    pub record_tab: bool,
     pub stats: bool,
     /// The first-run setup has been finished or skipped.
     pub onboarded: bool,
@@ -104,6 +124,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             shape: Shape::Wide,
+            resolution: Resolution::R1080,
             eye: Eye::Left,
             dominant: Dominant::Right,
             quality: Quality::High,
@@ -119,6 +140,7 @@ impl Default for Settings {
             clips: true,
             clip_secs: 30,
             promo: false,
+            record_tab: false,
             stats: true,
             onboarded: false,
         }
@@ -126,9 +148,19 @@ impl Default for Settings {
 }
 
 impl Quality {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
     /// Video bitrate in Mbit/s.
     pub fn mbps(self) -> u32 {
         match self {
+            Quality::Low => 10,
             Quality::Standard => 20,
             Quality::High => 40,
             Quality::Max => 80,
@@ -165,6 +197,10 @@ impl Settings {
                 ("eye", "both") => s.eye = Eye::Both,
                 ("dominant", "left") => s.dominant = Dominant::Left,
                 ("dominant", "right") => s.dominant = Dominant::Right,
+                ("resolution", "720p") => s.resolution = Resolution::R720,
+                ("resolution", "1080p") => s.resolution = Resolution::R1080,
+                ("resolution", "1440p") => s.resolution = Resolution::R1440,
+                ("quality", "low") => s.quality = Quality::Low,
                 ("quality", "standard") => s.quality = Quality::Standard,
                 ("quality", "high") => s.quality = Quality::High,
                 ("quality", "max") => s.quality = Quality::Max,
@@ -183,6 +219,7 @@ impl Settings {
                 ("mic_source", v) if v.is_empty() || crate::mics::valid_name(v) => s.mic_source = v.to_string(),
                 ("clips", v) => s.clips = v == "true",
                 ("promo", v) => s.promo = v == "true",
+                ("record_tab", v) => s.record_tab = v == "true",
                 ("stats", v) => s.stats = v == "true",
                 ("onboarded", v) => s.onboarded = v == "true",
                 // Older configs turned clips off with the length.
@@ -219,7 +256,7 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "shape={}\neye={}\ndominant={}\nquality={}\nfps={}\ncodec={}\nformat={}\nremux={}\nfolder={}\ngame_audio={}\nmic={}\nmic_source={}\nsplit_audio={}\nclips={}\nclip={}\npromo={}\nstats={}\nonboarded={}\n",
+            "shape={}\neye={}\ndominant={}\nresolution={}\nquality={}\nfps={}\ncodec={}\nformat={}\nremux={}\nfolder={}\ngame_audio={}\nmic={}\nmic_source={}\nsplit_audio={}\nclips={}\nclip={}\npromo={}\nrecord_tab={}\nstats={}\nonboarded={}\n",
             match self.shape {
                 Shape::Wide => "wide",
                 Shape::Square => "square",
@@ -235,11 +272,8 @@ impl Settings {
                 Dominant::Left => "left",
                 Dominant::Right => "right",
             },
-            match self.quality {
-                Quality::Standard => "standard",
-                Quality::High => "high",
-                Quality::Max => "max",
-            },
+            self.resolution.label(),
+            self.quality.key(),
             match self.fps {
                 FrameRate::Auto => "auto",
                 FrameRate::Sixty => "60",
@@ -259,6 +293,7 @@ impl Settings {
             self.clips,
             self.clip_secs,
             self.promo,
+            self.record_tab,
             self.stats,
             self.onboarded
         )
@@ -290,7 +325,7 @@ impl Settings {
             t.tm_min,
             t.tm_sec
         );
-        Ok(unique(&dir, &stem, self.format.ext()))
+        Ok(unique(&dir, &stem, if sub == "screenshots" { "png" } else { self.format.ext() }))
     }
 
     /// Splitting needs both the game and the mic.
@@ -300,6 +335,23 @@ impl Settings {
 
     pub fn clipping(&self) -> Option<u32> {
         self.clips.then_some(self.clip_secs)
+    }
+
+    pub fn effective_resolution(&self, panel: bool) -> Resolution {
+        if !panel && self.resolution == Resolution::R1440 { Resolution::R1080 } else { self.resolution }
+    }
+
+    pub fn dimensions(&self, panel: bool) -> (u32, u32) {
+        let (long, short, square) = match self.effective_resolution(panel) {
+            Resolution::R720 => (1280, 720, 960),
+            Resolution::R1080 => (1920, 1080, 1440),
+            Resolution::R1440 => (2560, 1440, 1920),
+        };
+        match self.shape {
+            Shape::Square if panel => (square, square),
+            Shape::Tall if panel => (short, long),
+            _ => (long, short),
+        }
     }
 
     pub fn promo_extras(&self, panel: bool) -> Vec<(&'static str, Vec<String>)> {
@@ -326,11 +378,8 @@ impl Settings {
                 Eye::Right => "right",
                 Eye::Both => "both",
             }),
-            ("quality", match self.quality {
-                Quality::Standard => "standard",
-                Quality::High => "high",
-                Quality::Max => "max",
-            }),
+            ("resolution", self.resolution.label()),
+            ("quality", self.quality.key()),
             ("fps", match self.fps {
                 FrameRate::Auto => "auto",
                 FrameRate::Sixty => "60",
@@ -341,6 +390,7 @@ impl Settings {
                 Codec::H264 => "h264",
             }),
             ("format", self.format.ext()),
+            ("record_tab", on(self.record_tab)),
             ("clips", on(self.clips)),
             ("mic", on(self.mic)),
             ("split", on(self.splits_audio())),
@@ -377,6 +427,10 @@ impl Settings {
                     args.extend(["--dominant".into(), "left".into()]);
                 }
             }
+        }
+        if self.effective_resolution(panel) != Resolution::R1080 {
+            let (width, height) = self.dimensions(panel);
+            args.extend(["--width".into(), width.to_string(), "--height".into(), height.to_string()]);
         }
         args.extend(self.common_args(self.quality.mbps()));
         args
@@ -430,12 +484,31 @@ fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     path
 }
 
+pub fn finish_screenshots(folder: &Path) {
+    let screenshots = folder.join("screenshots");
+    if screenshots.is_symlink() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&screenshots) {
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().ends_with(".png.part") || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let Ok(file) = std::fs::File::open(entry.path()) else { continue };
+            if file.try_lock().is_ok() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 /// What the recorder leaves when it's cut off (the headset died, or the
 /// recorder did) still plays, if it's an MKV or a hybrid MP4, so those get
 /// their real name back. An MP4 from before hybrid has nothing to play from
 /// and stays as it is. A half done remux next to its MKV goes, the MKV has
 /// it all. Only call this while no recorder is writing there.
 pub fn finish_leftovers(folder: &Path) {
+    finish_screenshots(folder);
     for dir in [folder.to_path_buf(), folder.join("clips")] {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
@@ -502,6 +575,29 @@ mod tests {
         let mixed = Settings { split_audio: false, ..Settings::default() };
         assert_eq!(mixed.recorder_args(true).join(" "), "--view eye --aspect 16:9 --eye left --bitrate 40 --mic");
         assert_eq!(Settings::parse(&mixed.text()), mixed);
+
+        let both_eyes = Settings { shape: Shape::BothEyes, mic: true, game_audio: false, ..Settings::default() };
+        assert_eq!(both_eyes.recorder_args(true).join(" "), "--view raw --bitrate 40 --no-audio --mic");
+
+        let mkv = Settings { format: Format::Mkv, remux: true, onboarded: true, ..Settings::default() };
+        assert_eq!(Settings::parse(&mkv.text()), mkv);
+        assert!(mkv.recorder_args(true).contains(&"--remux".to_string()));
+        let mp4 = Settings { format: Format::Mp4, ..mkv };
+        assert!(!mp4.recorder_args(true).contains(&"--remux".to_string()));
+
+        let h264 = Settings { codec: Codec::H264, onboarded: true, ..Settings::default() };
+        assert_eq!(Settings::parse(&h264.text()), h264);
+        assert!(h264.recorder_args(true).join(" ").contains("--codec h264"));
+        assert!(h264.recorder_args(false).join(" ").contains("--codec h264"));
+
+        for (shape, dominant) in [(Shape::Wide, Dominant::Right), (Shape::Square, Dominant::Left), (Shape::Tall, Dominant::Left)] {
+            let settings = Settings { eye: Eye::Both, dominant, shape, ..Settings::default() };
+            assert_eq!(Settings::parse(&settings.text()), Settings { onboarded: false, ..settings.clone() });
+            let args = settings.recorder_args(true).join(" ");
+            assert!(args.contains("--eye both"));
+            assert_eq!(args.contains("--dominant left"), dominant == Dominant::Left);
+            assert_eq!(settings.recorder_args(false).join(" "), "--view eye --aspect 16:9 --source headset --bitrate 40 --mic --mic-track");
+        }
     }
 
     #[test]
@@ -511,7 +607,7 @@ mod tests {
         assert_eq!(extras, ["panels: --view raw --width 3840 --height 1920 --soft --no-supersample --bitrate 120"]);
         let tall = Settings { shape: Shape::Tall, eye: Eye::Both, quality: Quality::Max, fps: FrameRate::Sixty, codec: Codec::H264, game_audio: false, ..s.clone() };
         let extras: Vec<String> = tall.promo_extras(true).iter().map(|(name, args)| format!("{name}: {}", args.join(" "))).collect();
-        assert_eq!(extras, [format!("panels: --view raw --width 3840 --height 1920 --soft --no-supersample --bitrate {} --fps 60 --codec h264 --no-audio", (Quality::Max.mbps() * 3).min(240))]);
+        assert_eq!(extras, ["panels: --view raw --width 3840 --height 1920 --soft --no-supersample --bitrate 240 --fps 60 --codec h264 --no-audio"]);
         assert!(s.promo_extras(false).is_empty());
         assert!(Settings::default().promo_extras(true).is_empty());
         assert_eq!(promo_file(Path::new("/v/2026-11-14_10-00-00-2.mp4"), "panels"), PathBuf::from("/v/2026-11-14_10-00-00-2-panels.mp4"));
@@ -520,22 +616,10 @@ mod tests {
 
     #[test]
     fn the_stats_ping_gets_the_settings_in_the_services_words() {
-        let s = Settings { shape: Shape::BothEyes, eye: Eye::Both, mic: false, clips: false, format: Format::Mkv, fps: FrameRate::Sixty, stats: false, ..Settings::default() };
+        let s = Settings { shape: Shape::BothEyes, eye: Eye::Both, mic: false, clips: false, format: Format::Mkv, fps: FrameRate::Sixty, record_tab: true, stats: false, ..Settings::default() };
         let said: Vec<String> = s.for_stats(false).iter().map(|(k, v)| format!("{k}={v}")).collect();
-        assert_eq!(said.join(" "), "shape=both eye=both quality=high fps=60 codec=hevc format=mkv clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
+        assert_eq!(said.join(" "), "shape=both eye=both resolution=1080p quality=high fps=60 codec=hevc format=mkv record_tab=on clips=off mic=off split=off panels=off dominant=right folder=videos clip=30");
         assert_eq!(Settings::parse(&s.text()), s);
-    }
-
-    #[test]
-    fn args_without_the_panel() {
-        let s = Settings { shape: Shape::Tall, ..Settings::default() };
-        assert_eq!(s.recorder_args(false).join(" "), "--view eye --aspect 16:9 --source headset --bitrate 40 --mic --mic-track");
-    }
-
-    #[test]
-    fn args_for_both_eyes_with_mic() {
-        let s = Settings { shape: Shape::BothEyes, mic: true, game_audio: false, ..Settings::default() };
-        assert_eq!(s.recorder_args(true).join(" "), "--view raw --bitrate 40 --no-audio --mic");
     }
 
     #[test]
@@ -559,11 +643,21 @@ mod tests {
             std::fs::write(dir.join(name), data).unwrap();
         }
         std::fs::write(dir.join("f.mkv.part"), b"f").unwrap();
+        let shots = dir.join("screenshots");
+        std::fs::create_dir(&shots).unwrap();
+        let active = std::fs::File::create(shots.join("active.png.part")).unwrap();
+        active.try_lock().unwrap();
+        std::fs::write(shots.join("old.png.part"), b"partial").unwrap();
+        std::fs::write(shots.join("old.png"), b"previous").unwrap();
         finish_leftovers(&dir);
+        assert!(!shots.join("old.png.part").exists());
+        assert!(shots.join("active.png.part").exists());
+        assert_eq!(std::fs::read(shots.join("old.png")).unwrap(), b"previous");
+        drop(active);
         let mut left: Vec<String> = ["", "clips"]
             .iter()
             .flat_map(|sub| std::fs::read_dir(dir.join(sub)).unwrap().flatten().map(move |e| format!("{sub}/{}", e.file_name().to_string_lossy())))
-            .filter(|n| !n.ends_with("/clips"))
+            .filter(|n| !matches!(n.as_str(), "/clips" | "/screenshots"))
             .collect();
         left.sort();
         assert_eq!(left, ["/a.mkv", "/c.mp4", "/d.mp4.part", "/e-2.mkv", "/e.mkv", "/f.mkv", "clips/b.mkv"]);
@@ -572,40 +666,24 @@ mod tests {
     }
 
     #[test]
-    fn remux_only_reaches_the_recorder_for_mkv() {
-        let mkv = Settings { format: Format::Mkv, remux: true, onboarded: true, ..Settings::default() };
-        assert_eq!(Settings::parse(&mkv.text()), mkv);
-        assert!(mkv.recorder_args(true).contains(&"--remux".to_string()));
-        let mp4 = Settings { format: Format::Mp4, ..mkv };
-        assert!(!mp4.recorder_args(true).contains(&"--remux".to_string()));
-    }
-
-    #[test]
-    fn h264_round_trips_and_reaches_the_recorder() {
-        let s = Settings { codec: Codec::H264, onboarded: true, ..Settings::default() };
-        assert_eq!(Settings::parse(&s.text()), s);
-        assert!(s.recorder_args(true).join(" ").contains("--codec h264"));
-        assert!(s.recorder_args(false).join(" ").contains("--codec h264"));
-    }
-
-    #[test]
-    fn blended_eye_round_trips_and_falls_back_without_panels() {
-        for (shape, dominant) in [(Shape::Wide, Dominant::Right), (Shape::Square, Dominant::Left), (Shape::Tall, Dominant::Left)] {
-            let settings = Settings { eye: Eye::Both, dominant, shape, ..Settings::default() };
-            assert_eq!(Settings::parse(&settings.text()), Settings { onboarded: false, ..settings.clone() });
-            let args = settings.recorder_args(true).join(" ");
-            assert!(args.contains("--eye both"));
-            assert_eq!(args.contains("--dominant left"), dominant == Dominant::Left);
-            assert_eq!(settings.recorder_args(false).join(" "), "--view eye --aspect 16:9 --source headset --bitrate 40 --mic --mic-track");
-        }
-    }
-
-    #[test]
     fn clip_length_round_trips() {
+        struct Restore {
+            previous: Option<std::ffi::OsString>,
+            dir: PathBuf,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(previous) = &self.previous {
+                    std::env::set_var("XDG_CONFIG_HOME", previous);
+                } else {
+                    std::env::remove_var("XDG_CONFIG_HOME");
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
         let dir = std::env::temp_dir().join(format!("framecorder-settings-{}", std::process::id()));
-        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        let _restore = Restore { previous: std::env::var_os("XDG_CONFIG_HOME"), dir: dir.clone() };
         std::env::set_var("XDG_CONFIG_HOME", &dir);
-        // Nothing saved yet: a new user, who gets the setup.
         assert!(!Settings::load().onboarded);
         let s = Settings { clip_secs: 60, ..Settings::default() };
         s.save();
@@ -613,24 +691,18 @@ mod tests {
         Settings { clips: false, ..s.clone() }.save();
         let off = Settings::load();
         assert_eq!(off.clipping(), None);
-        // The length sticks around for when they're turned back on.
         assert_eq!(off.clip_secs, 60);
         std::fs::write(dir.join("framecorder/ui.conf"), "clip=off\n").unwrap();
         assert_eq!(Settings::load().clipping(), None);
         let initial = Settings { onboarded: true, ..s };
         initial.save();
         let mut app = super::super::App::new(initial.clone(), false, false);
+        app.settings_checked = std::time::Instant::now() - super::super::SETTINGS_EVERY;
         let changed = Settings { mic: false, quality: Quality::Standard, ..initial };
         changed.save();
         assert!(app.prepare_recording().is_ok());
         assert_eq!(app.settings, changed);
         assert!(app.settings_checked.elapsed() < super::super::SETTINGS_EVERY);
-        if let Some(previous) = previous {
-            std::env::set_var("XDG_CONFIG_HOME", previous);
-        } else {
-            std::env::remove_var("XDG_CONFIG_HOME");
-        }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

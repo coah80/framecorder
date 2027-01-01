@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -72,31 +74,33 @@ private val Dominant = listOf("both:left" to "both, left dominant", "both:right"
  * with a dominant eye once it [dominant] can pick one. A blend with a dominant
  * eye is keyed "both:left" or "both:right", see [eyeKey] and [eyePatch].
  */
-fun eyeChoices(blend: Boolean, dominant: Boolean): List<Pair<String, String>> = when {
+internal fun eyeChoices(blend: Boolean, dominant: Boolean): List<Pair<String, String>> = when {
     !blend -> Eyes
     dominant -> Eyes + Dominant
     else -> Eyes + BlendedEye
 }
 
 /** The choice that's on for [eye] and [dominant], as [eyeChoices] keys them. */
-fun eyeKey(eye: String, dominant: String?): String = if (eye == "both" && dominant != null) "both:$dominant" else eye
+internal fun eyeKey(eye: String, dominant: String?): String = if (eye == "both" && dominant != null) "both:$dominant" else eye
 
 /** What picking [key] changes on the headset. */
-fun eyePatch(key: String): RecordingPatch = key.split(':').let { RecordingPatch(eye = it[0], dominant = it.getOrNull(1)) }
+internal fun eyePatch(key: String): RecordingPatch = key.split(':').let { RecordingPatch(eye = it[0], dominant = it.getOrNull(1)) }
 /** 0 is clips off, like the desktop app's. */
 private val Lengths = listOf(0u to "off", 15u to "15 s", 30u to "30 s", 60u to "1 min", 120u to "2 min")
 
 /** Without the panels unlocked, the recorder records SteamVR's view: 16:9, the left eye. */
 private const val PANELS_NOTE = "square, vertical, both eyes and picking an eye need the panels unlocked on the headset."
-private val Qualities = listOf("standard" to "standard", "high" to "high", "max" to "max")
+private val Resolutions = listOf("720p", "1080p", "1440p").map { it to it }
+private val Qualities = listOf("low" to "low", "standard" to "standard", "high" to "high", "max" to "max")
 private val Rates = listOf("auto" to "auto", "60" to "60 fps", "30" to "30 fps")
 private val Codecs = listOf("hevc" to "HEVC", "h264" to "H.264")
 private val Formats = listOf("mp4" to "hybrid MP4", "mkv" to "MKV")
 
 /** What the headset uses when nothing's been read from it yet. */
-private val Defaults = RecordingSettings("wide", "high", "auto", gameAudio = true, mic = true, clips = true, clipSecs = 30u, eye = null, dominant = null, panels = null, splitAudio = null, micSource = null, mics = null, codec = null, format = null, remux = null, folder = null, folders = null)
+private val Defaults = RecordingSettings("wide", "high", resolution = null, fps = "auto", gameAudio = true, mic = true, clips = true, clipSecs = 30u, eye = null, dominant = null, panels = null, splitAudio = null, micSource = null, mics = null, codec = null, format = null, remux = null, recordTab = null, folder = null, folders = null)
 
 private fun mbps(quality: String) = when (quality) {
+    "low" -> 10
     "standard" -> 20
     "max" -> 80
     else -> 40
@@ -135,7 +139,8 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
     // an older headset doesn't say which eye; one without the panels only records 16:9 of the left
     val eyes = s.eye != null
     val panels = s.panels != false
-    val rows = if (eyes) 4 else 3
+    val resolution = s.resolution
+    val rows = 3 + listOfNotNull(s.eye, resolution).size
     val eyeChoices = eyeChoices(blend, s.dominant != null)
     Column(modifier) {
         GroupLabel("next recording")
@@ -151,6 +156,14 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
             if (eyes) {
                 Group(1, rows, "eye") {
                     Choices(eyeChoices, if (panels) eyeKey(s.eye ?: "left", s.dominant) else "left", enabled && panels, lines = if (blend) 2 else 1) { onChange(eyePatch(it)) }
+                }
+            }
+            if (resolution != null) {
+                Group(rows - 3, rows, "resolution") {
+                    val picked = if (!panels && resolution == "1440p") "1080p" else resolution
+                    Choices(Resolutions, picked, enabled, allowed = { panels || it != "1440p" }) {
+                        onChange(RecordingPatch(resolution = it))
+                    }
                 }
             }
             Group(rows - 2, rows, "clip length") {
@@ -175,7 +188,7 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
         }
         if (note != null || (enabled && !panels)) {
             Text(
-                note ?: PANELS_NOTE,
+                note ?: if (resolution != null) "1440p, $PANELS_NOTE" else PANELS_NOTE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
@@ -186,7 +199,7 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
     if (more && settings != null) {
         ModalBottomSheet(onDismissRequest = { more = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(
-                Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(dotted("next recording"), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 8.dp, bottom = 14.dp))
@@ -198,7 +211,8 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
                 val sound = 2 + listOfNotNull(codec, format, folders).size
                 val groups = sound + if (mics != null) 2 else 1
                 Group(0, groups, "quality · ${mbps(settings.quality)} Mbit/s") {
-                    Choices(Qualities, settings.quality, true) { onChange(RecordingPatch(quality = it)) }
+                    val qualities = if (resolution != null || settings.quality == "low") Qualities else Qualities.drop(1)
+                    Choices(qualities, settings.quality, true) { onChange(RecordingPatch(quality = it)) }
                 }
                 Group(1, groups, "frame rate") {
                     Choices(Rates, settings.fps, true) { onChange(RecordingPatch(fps = it)) }
@@ -235,6 +249,9 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
                 Column(
                     Modifier.fillMaxWidth().clip(segmentShape(sound, groups, outer = 20.dp)).background(MaterialTheme.colorScheme.surfaceContainer),
                 ) {
+                    settings.recordTab?.let { on ->
+                        Toggle("record the framecorder tab", on) { onChange(RecordingPatch(recordTab = it)) }
+                    }
                     Toggle("game audio", settings.gameAudio) { onChange(RecordingPatch(gameAudio = it)) }
                     Toggle("mic", settings.mic) { onChange(RecordingPatch(mic = it)) }
                     // older headsets can't split, and splitting needs both
@@ -254,7 +271,7 @@ fun NextRecording(settings: RecordingSettings?, note: String?, blend: Boolean, o
 }
 
 @Composable
-private fun Group(index: Int, count: Int, label: String, content: @Composable () -> Unit) {
+internal fun Group(index: Int, count: Int, label: String, content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -270,7 +287,7 @@ private fun Group(index: Int, count: Int, label: String, content: @Composable ()
 
 /** A connected button group with one picked. [lines] lets a long label wrap instead of being cut. */
 @Composable
-private fun <T> Choices(
+internal fun <T> Choices(
     options: List<Pair<T, String>>,
     picked: T,
     enabled: Boolean,
@@ -314,7 +331,7 @@ private fun <T> Choices(
 
 /** A pick from a list that can run long, like the headset's mics: the pick in a field that opens the list. With nothing else to pick the field just shows the value. */
 @Composable
-private fun Dropdown(options: List<Pair<String, String>>, picked: String, enabled: Boolean, onPick: (String) -> Unit) {
+internal fun Dropdown(options: List<Pair<String, String>>, picked: String, enabled: Boolean, onPick: (String) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     var width by remember { mutableIntStateOf(0) }
     val label = options.firstOrNull { it.first == picked }?.second ?: "not connected"
